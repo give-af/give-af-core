@@ -167,8 +167,9 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         .last_seen = now,
         .pkt_count = 0,
         .window_start = now,
-        .flows = [_]?*anyopaque{null} ** max_plugin_flows,
+        .flows = undefined,
     };
+    @memset(&ctx.sessions[idx].flows, null);
     for (ctx.plugins, 0..) |*p, i| {
         if (i < max_plugin_flows) ctx.sessions[idx].flows[i] = p.flowOpen();
     }

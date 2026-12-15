@@ -78,11 +78,12 @@ fn handleConnection(
     var ctx = ConnCtx{
         .rules = rules,
         .plugins = plugins,
-        .flows = [_]?*anyopaque{null} ** max_plugin_flows,
+        .flows = undefined,
         .state = std.atomic.Value(u32).init(@as(u32, @intFromEnum(minecraft.State.handshake))),
         .pkt_count = std.atomic.Value(u32).init(0),
         .window_start = std.atomic.Value(i64).init(std.Io.Clock.real.now(io).toSeconds()),
     };
+    @memset(&ctx.flows, null);
     for (plugins, 0..) |*p, i| {
         if (i < max_plugin_flows) ctx.flows[i] = p.flowOpen();
     }
