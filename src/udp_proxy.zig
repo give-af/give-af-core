@@ -1,5 +1,6 @@
 const std = @import("std");
 const config = @import("config.zig");
+const netutil = @import("netutil.zig");
 const rules_mod = @import("rules.zig");
 const source = @import("source.zig");
 const plugin_mod = @import("plugin.zig");
@@ -36,14 +37,6 @@ const UdpCtx = struct {
     server_mode: bool,
 };
 
-fn parseHostPort(s: []const u8) !struct { host: []const u8, port: u16 } {
-    const idx = std.mem.lastIndexOfScalar(u8, s, ':') orelse return error.InvalidAddress;
-    return .{
-        .host = s[0..idx],
-        .port = try std.fmt.parseInt(u16, s[idx + 1 ..], 10),
-    };
-}
-
 pub fn run(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -51,10 +44,8 @@ pub fn run(
     rules: []const rules_mod.Rules,
     plugins: []const plugin_mod.Plugin,
 ) !void {
-    const lp = try parseHostPort(cfg.listen);
-    const up = try parseHostPort(cfg.upstream);
-    const listen_addr = try net.IpAddress.parseIp4(lp.host, lp.port);
-    const upstream_addr = try net.IpAddress.parseIp4(up.host, up.port);
+    const listen_addr = try netutil.parseAddr(cfg.listen);
+    const upstream_addr = try netutil.parseAddr(cfg.upstream);
 
     const listen_sock = try listen_addr.bind(io, .{ .mode = .dgram, .protocol = .udp });
     defer listen_sock.close(io);

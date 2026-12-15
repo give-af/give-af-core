@@ -1,5 +1,6 @@
 const std = @import("std");
 const log = @import("log.zig");
+const netutil = @import("netutil.zig");
 
 const net = std.Io.net;
 
@@ -70,8 +71,7 @@ pub fn render(buf: []u8) []const u8 {
 
 /// Starts a minimal HTTP server exposing /metrics (Prometheus format).
 pub fn startServer(allocator: std.mem.Allocator, io: std.Io, addr_str: []const u8) !void {
-    const idx = std.mem.lastIndexOfScalar(u8, addr_str, ':') orelse return error.InvalidAddress;
-    const addr = try net.IpAddress.parseIp4(addr_str[0..idx], try std.fmt.parseInt(u16, addr_str[idx + 1 ..], 10));
+    const addr = try netutil.parseAddr(addr_str);
     var server = try addr.listen(io, .{ .reuse_address = true });
     const t = try std.Thread.spawn(.{}, serveLoop, .{ allocator, &server, io });
     t.detach();
