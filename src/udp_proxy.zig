@@ -26,6 +26,7 @@ const UdpCtx = struct {
     upstream_addr: net.IpAddress,
     sessions: []Session,
     n_sessions: usize,
+    server_mode: bool,
 };
 
 fn parseHostPort(s: []const u8) !struct { host: []const u8, port: u16 } {
@@ -51,7 +52,9 @@ pub fn run(
 
     const listen_sock = try listen_addr.bind(io, .{ .mode = .dgram, .protocol = .udp });
     defer listen_sock.close(io);
-    log.info("udp listening on {s}, forwarding to {s} (protocol={s})", .{ cfg.listen, cfg.upstream, cfg.protocol });
+    log.info("udp listening on {s}, forwarding to {s} (protocol={s}, mode={s})", .{
+        cfg.listen, cfg.upstream, cfg.protocol, cfg.mode,
+    });
 
     const sessions = try allocator.alloc(Session, max_sessions);
     defer allocator.free(sessions);
@@ -63,6 +66,7 @@ pub fn run(
         .upstream_addr = upstream_addr,
         .sessions = sessions,
         .n_sessions = 0,
+        .server_mode = std.mem.eql(u8, cfg.mode, "server"),
     };
 
     var buf: [max_datagram]u8 = undefined;
@@ -163,9 +167,12 @@ fn responsePump(ctx: *UdpCtx, idx: usize) void {
     var buf: [max_datagram]u8 = undefined;
     while (true) {
         const msg = ctx.sessions[idx].upstream_sock.receive(io, &buf) catch break;
-        const r = ctx.rules[0];
-        const pkt = source.parseDatagram(msg.data[0..msg.data.len]) catch continue;
-        if (rules_mod.verdict(r, pkt.state, pkt.id, @intCast(msg.data.len)) == .drop) continue;
+        if (!ctx.server_mode) {
+            // client mode: validate server->client datagrams too
+            const r = ctx.rules[0];
+            const pkt = source.parseDatagram(msg.data[0..msg.data.len]) catch continue;
+            if (rules_mod.verdict(r, pkt.state, pkt.id, @intCast(msg.data.len)) == .drop) continue;
+        }
         ctx.listen_sock.send(ctx.listen_io, &ctx.sessions[idx].client, msg.data[0..msg.data.len]) catch break;
     }
 }

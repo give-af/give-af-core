@@ -39,11 +39,14 @@ pub fn run(
     const upstream_addr = try net.IpAddress.parseIp4(up.host, up.port);
     var server = try listen_addr.listen(io, .{ .reuse_address = true });
     defer server.deinit(io);
-    log.info("listening on {s}, forwarding to {s} (protocol={s})", .{ cfg.listen, cfg.upstream, cfg.protocol });
+    const server_mode = std.mem.eql(u8, cfg.mode, "server");
+    log.info("listening on {s}, forwarding to {s} (protocol={s}, transport=tcp, mode={s})", .{
+        cfg.listen, cfg.upstream, cfg.protocol, cfg.mode,
+    });
     while (true) {
         const client = try server.accept(io);
         const t = std.Thread.spawn(.{}, handleConnection, .{
-            allocator, client, upstream_addr, rules,
+            allocator, client, upstream_addr, rules, server_mode,
         }) catch {
             client.close(io);
             continue;
@@ -57,6 +60,7 @@ fn handleConnection(
     client: net.Stream,
     upstream_addr: net.IpAddress,
     rules: []const rules_mod.Rules,
+    server_mode: bool,
 ) void {
     var threaded: std.Io.Threaded = .init_single_threaded;
     defer threaded.deinit();
@@ -73,8 +77,8 @@ fn handleConnection(
         .pkt_count = std.atomic.Value(u32).init(0),
         .window_start = std.atomic.Value(i64).init(std.Io.Clock.real.now(io).toSeconds()),
     };
-    var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server }) catch return;
-    var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client }) catch {
+    var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server, true }) catch return;
+    var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client, !server_mode }) catch {
         t1.join();
         return;
     };
@@ -88,21 +92,34 @@ fn pump(
     to: net.Stream,
     ctx: *ConnCtx,
     dir: Direction,
+    inspect: bool,
 ) void {
     _ = dir;
     var threaded: std.Io.Threaded = .init_single_threaded;
     defer threaded.deinit();
     const io = threaded.io();
 
-    const r = ctx.rules[0];
-    const pbuf = allocator.alloc(u8, @as(usize, r.max_frame_bytes) + 8) catch return;
-    defer allocator.free(pbuf);
-    var parser = dissector.Parser.init(pbuf);
-
     var rbuf: [65536]u8 = undefined;
     var reader = from.reader(io, &rbuf);
     var wbuf: [65536]u8 = undefined;
     var writer = to.writer(io, &wbuf);
+
+    if (!inspect) {
+        // server mode, server->client direction: trusted, forward raw
+        while (true) {
+            const chunk = reader.interface.peekGreedy(1) catch break;
+            if (chunk.len == 0) break;
+            writer.interface.writeAll(chunk) catch break;
+            writer.interface.flush() catch break;
+            reader.interface.toss(chunk.len);
+        }
+        return;
+    }
+
+    const r = ctx.rules[0];
+    const pbuf = allocator.alloc(u8, @as(usize, r.max_frame_bytes) + 8) catch return;
+    defer allocator.free(pbuf);
+    var parser = dissector.Parser.init(pbuf);
 
     while (true) {
         const chunk = reader.interface.peekGreedy(1) catch break;
