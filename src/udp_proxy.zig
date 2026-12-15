@@ -130,7 +130,7 @@ fn findSession(ctx: *UdpCtx, from: net.IpAddress) ?usize {
 fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
     if (ctx.n_sessions >= max_sessions) {
         // evict oldest
-        var oldest = 0;
+        var oldest: usize = 0;
         for (ctx.sessions[0..ctx.n_sessions], 0..) |*s, i| {
             if (s.last_seen < ctx.sessions[oldest].last_seen) oldest = i;
         }
