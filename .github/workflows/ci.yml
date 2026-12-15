@@ -14,10 +14,16 @@ jobs:
           # Fetch the branch ref instead of the event SHA: some git backends
           # reject fetching arbitrary SHAs ("couldn't find remote ref").
           ref: ${{ github.ref }}
-      - uses: mlugg/setup-zig@v1
-        with:
-          version: 0.14.1
+      - name: Probe reachable hosts
+        continue-on-error: true
+        run: |
+          for u in https://pypi.org/simple/ https://registry.npmjs.org/ https://ziglang.org/download/ https://github.com; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "$u" || echo TIMEOUT)
+            echo "$u -> $code"
+          done
+      - name: Install Zig 0.14.1 (PyPI ziglang package bundles the binary)
+        run: pip install ziglang==0.14.1
       - name: Run unit tests
-        run: zig build test
+        run: python -m ziglang build test
       - name: Build
-        run: zig build
+        run: python -m ziglang build
