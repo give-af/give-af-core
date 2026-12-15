@@ -1,0 +1,96 @@
+# give-af — Game Application Firewall (GAF)
+
+`give-af` is an open-source firewall for video game traffic. Like a WAF for HTTP,
+it sits **in the middle** of the connection and validates every packet before it
+reaches the game — malformed or oversized packets are dropped before they can
+trigger memory corruption or logic bugs in the game engine.
+
+## How it works
+
+```
+game client ──► give-af (inspect + enforce) ──► game server
+                (or reverse: give-af in front of your server protects all players)
+```
+
+- **Client mode (v1):** run `give-af` locally; point your game at the local
+  listen address. `give-af` validates and forwards traffic to the real server.
+- **Server mode (planned):** run `give-af` in front of a dedicated server to
+  protect all connected players.
+
+## Architecture
+
+| Module | File | Responsibility |
+|---|---|---|
+| Proxy engine | `src/proxy.zig` | TCP accept/forward, per-connection state, rate limiting |
+| Protocol dissector | `src/dissector.zig`, `src/minecraft.zig` | Streaming frame parser (VarInt length-prefixed), per-state packet validation |
+| Rule engine | `src/rules.zig` | Human-readable JSON rulesets, compiled/loaded at startup: size limits, packet-ID allowlists, rate limits |
+| Plugin host | `src/plugin.zig`, `include/gaf_plugin.h` | Optional native rules (stable C ABI) for complex stateful matching |
+| Config | `src/config.zig` | JSON runtime config |
+
+## Repositories
+
+- **`give-af/give-af-core`** (this repo) — the engine.
+- **`give-af/give-af-rules-main`** — curated rulesets + registry. Community
+  rulesets are distributed as signed bundles from any git remote/URL, so
+  contributors don't need to open PRs here.
+
+## Quickstart
+
+Requires Zig 0.14.x.
+
+```sh
+zig build test          # run unit tests
+zig build                 # build ./zig-out/bin/give-af
+git clone https://github.com/give-af/give-af-rules-main
+./zig-out/bin/give-af --config examples/config.json   # rules_dir points at the rules repo
+```
+
+Example `config.json`:
+
+```json
+{
+  "listen": "127.0.0.1:25565",
+  "upstream": "play.example.com:25565",
+  "protocol": "minecraft",
+  "rules_dir": "../give-af-rules-main/rules",
+  "plugins": [],
+  "log_level": "info"
+}
+```
+
+Point your game at `127.0.0.1:25565`; `give-af` forwards to the upstream server.
+
+## Rulesets (v1 format)
+
+Human-readable JSON, loaded from `rules_dir`. Fully auditable — no code
+execution. See `give-af/give-af-rules-main/schema/rules.schema.json`.
+
+```json
+{
+  "name": "minecraft-baseline",
+  "protocol": "minecraft",
+  "max_frame_bytes": 2097152,
+  "state_limits": { "handshake": 1024, "status": 4096, "login": 65536, "play": 2097152 },
+  "allowed_ids": { "handshake": [0], "status": [0, 1], "login": [0, 1, 2, 3] },
+  "rate_limit_packets_per_sec": 200
+}
+```
+
+- Frames larger than `max_frame_bytes` (or the per-state limit) are dropped.
+- In `handshake`/`status`/`login`, only allowlisted packet IDs pass; `play`
+  allows all IDs by default but is still size- and rate-checked.
+- Connections exceeding `rate_limit_packets_per_sec` are closed.
+
+## Native rule plugins (optional)
+
+For complex matching or stateful tracking, rules can be native libraries using
+the stable C ABI in `include/gaf_plugin.h`. Plugins are loaded only from
+explicitly configured local paths — never fetched implicitly.
+
+## Roadmap
+
+- [ ] Server-side gateway mode (protect a dedicated server)
+- [ ] UDP game protocols (reliable-layer reassembly)
+- [ ] Signed remote rulesets (ed25519) + registry verification
+- [ ] More game dissectors (Source engine, …)
+- [ ] Metrics/alerting hooks

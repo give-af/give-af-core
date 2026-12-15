@@ -1,0 +1,8 @@
+{
+  "listen": "127.0.0.1:25565",
+  "upstream": "127.0.0.1:25566",
+  "protocol": "minecraft",
+  "rules_dir": "examples/rules",
+  "plugins": [],
+  "log_level": "info"
+}

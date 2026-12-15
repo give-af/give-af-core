@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Fetch the branch ref instead of the event SHA: some git backends
+          # reject fetching arbitrary SHAs ("couldn't find remote ref").
+          ref: ${{ github.ref }}
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.14.1
+      - name: Run unit tests
+        run: zig build test
+      - name: Build
+        run: zig build

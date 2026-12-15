@@ -1,0 +1,17 @@
+{
+  "name": "minecraft-baseline",
+  "protocol": "minecraft",
+  "max_frame_bytes": 2097152,
+  "state_limits": {
+    "handshake": 1024,
+    "status": 4096,
+    "login": 65536,
+    "play": 2097152
+  },
+  "allowed_ids": {
+    "handshake": [0],
+    "status": [0, 1],
+    "login": [0, 1, 2, 3]
+  },
+  "rate_limit_packets_per_sec": 200
+}

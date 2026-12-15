@@ -1,0 +1,75 @@
+const std = @import("std");
+const minecraft = @import("minecraft.zig");
+
+pub const Frame = struct {
+    packet_id: u32,
+    payload: []const u8,
+    raw: []const u8,
+};
+
+pub const Parser = struct {
+    allocator: std.mem.Allocator,
+    buf: std.ArrayList(u8),
+    consumed: usize = 0,
+
+    pub fn init(allocator: std.mem.Allocator) Parser {
+        return .{ .allocator = allocator, .buf = std.ArrayList(u8).init(allocator) };
+    }
+
+    pub fn deinit(self: *Parser) void {
+        self.buf.deinit(self.allocator);
+    }
+
+    pub fn feed(self: *Parser, data: []const u8) !void {
+        try self.buf.appendSlice(self.allocator, data);
+    }
+
+    pub fn nextFrame(self: *Parser, max_frame: u32) !?Frame {
+        if (self.consumed >= self.buf.items.len) return null;
+        const avail = self.buf.items[self.consumed..];
+        const len = minecraft.readVarInt(avail) catch |e| switch (e) {
+            error.IncompleteVarInt => return null,
+            else => return e,
+        };
+        if (len.value == 0) return error.EmptyFrame;
+        if (len.value > max_frame) return error.FrameTooLarge;
+        if (avail.len < len.len + len.value) return null;
+        const body = avail[len.len .. len.len + len.value];
+        const pid = try minecraft.readVarInt(body);
+        self.consumed += len.len + len.value;
+        return Frame{
+            .packet_id = pid.value,
+            .payload = body[pid.len..],
+            .raw = avail[0 .. len.len + len.value],
+        };
+    }
+
+    pub fn compact(self: *Parser) void {
+        if (self.consumed == 0) return;
+        const remaining = self.buf.items[self.consumed..];
+        std.mem.copyForwards(self.buf.items[0..remaining.len], remaining);
+        self.buf.items.len = remaining.len;
+        self.consumed = 0;
+    }
+};
+
+test "parses frame split across chunks" {
+    var p = Parser.init(std.testing.allocator);
+    defer p.deinit();
+    const raw = [_]u8{ 5, 0x00, 1, 2, 3, 4 };
+    try p.feed(raw[0..3]);
+    try std.testing.expect((try p.nextFrame(1024)) == null);
+    try p.feed(raw[3..]);
+    const f = (try p.nextFrame(1024)).?;
+    try std.testing.expectEqual(@as(u32, 0), f.packet_id);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, f.payload);
+    p.compact();
+    try std.testing.expect((try p.nextFrame(1024)) == null);
+}
+
+test "oversized frame is rejected" {
+    var p = Parser.init(std.testing.allocator);
+    defer p.deinit();
+    try p.feed(&.{ 0xFF, 0xFF, 0x7F });
+    try std.testing.expectError(error.FrameTooLarge, p.nextFrame(1024));
+}
