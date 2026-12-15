@@ -9,7 +9,7 @@ pub const CPlugin = extern struct {
         direction: u8,
         data: [*]const u8,
         len: usize,
-    ) callconv(.C) u32,
+    ) callconv(.c) u32,
 };
 
 pub const Plugin = struct {
@@ -19,7 +19,7 @@ pub const Plugin = struct {
     pub fn load(path: []const u8) !Plugin {
         var lib = try std.DynLib.open(path);
         errdefer lib.close();
-        const init = lib.lookup(*const fn () callconv(.C) *CPlugin, "gaf_plugin_init") orelse
+        const init = lib.lookup(*const fn () callconv(.c) *CPlugin, "gaf_plugin_init") orelse
             return error.MissingPluginEntry;
         const impl = init();
         return .{ .lib = lib, .impl = impl };
