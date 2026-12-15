@@ -10,11 +10,7 @@ pub fn buildManifest(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8)
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(arena);
     try collectFiles(io, arena, dir_path, dir_path, &names);
-    std.mem.sort([]const u8, names.items, {}, struct {
-        fn less(_: void, a: []const u8, b: []const u8) bool {
-            return std.mem.lessThan(u8, a, b);
-        }
-    }.less);
+    std.mem.sort([]const u8, names.items, {}, lessThanStr);
 
     var out: std.ArrayList(u8) = .empty;
     const w = out.writer(arena);
@@ -27,6 +23,10 @@ pub fn buildManifest(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8)
         try w.print("{s}  {s}\n", .{ &hex, rel });
     }
     return out.toOwnedSlice(arena); // allocator arg on unmanaged list
+}
+
+fn lessThanStr(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 fn collectFiles(io: std.Io, arena: std.mem.Allocator, root: []const u8, dir_path: []const u8, names: *std.ArrayList([]const u8)) !void {
