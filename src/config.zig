@@ -15,6 +15,7 @@ pub const Config = struct {
     rules_dir: []const u8 = "rules",
     rules_source: ?RulesSource = null,
     metrics_addr: ?[]const u8 = null,
+    family: []const u8 = "any",
     plugins: []const []const u8 = &.{},
     log_level: []const u8 = "info",
 };

@@ -7,6 +7,7 @@ const udp_proxy = @import("udp_proxy.zig");
 const pqc = @import("pqc.zig");
 const remote = @import("remote.zig");
 const metrics = @import("metrics.zig");
+const netutil = @import("netutil.zig");
 const log = @import("log.zig");
 
 const max_plugins = 16;
@@ -86,14 +87,15 @@ pub fn main(init: std.process.Init) !void {
         n_plugins += 1;
     }
 
+    const family = try netutil.parseFamily(cfg.family);
     if (cfg.metrics_addr) |maddr| {
-        try metrics.startServer(allocator, io, maddr);
+        try metrics.startServer(allocator, io, maddr, family);
     }
 
     if (std.mem.eql(u8, cfg.transport, "udp")) {
-        try udp_proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins]);
+        try udp_proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins], family);
     } else {
-        try proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins]);
+        try proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins], family);
     }
 }
 

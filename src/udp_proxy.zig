@@ -43,9 +43,10 @@ pub fn run(
     cfg: config.Config,
     rules: []const rules_mod.Rules,
     plugins: []const plugin_mod.Plugin,
+    family: netutil.Family,
 ) !void {
-    const listen_addr = try netutil.parseAddr(cfg.listen);
-    const upstream_addr = try netutil.parseAddr(cfg.upstream);
+    const listen_addr = try netutil.parseAddrChecked(cfg.listen, family);
+    const upstream_addr = try netutil.parseAddrChecked(cfg.upstream, family);
 
     const listen_sock = try listen_addr.bind(io, .{ .mode = .dgram, .protocol = .udp });
     defer listen_sock.close(io);
