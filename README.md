@@ -93,4 +93,5 @@ explicitly configured local paths — never fetched implicitly.
 - [ ] UDP game protocols (reliable-layer reassembly)
 - [ ] Signed remote rulesets (ed25519) + registry verification
 - [ ] More game dissectors (Source engine, …)
+- [ ] Move game-specific dissectors (e.g. `src/minecraft.zig`) out of core into a separate dissectors/plugins repo; keep the core engine game-agnostic (decided: keep in core for v1, restructure later)
 - [ ] Metrics/alerting hooks
