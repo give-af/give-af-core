@@ -303,7 +303,7 @@ test "loadDir rejects rulesets exceeding safety caps" {
     var w2 = f2.writerStreaming(io, &w2buf);
     try w2.interface.writeAll(big_reasm);
     try w2.interface.flush();
-    d.deleteFile(io, "big.json");
+    d.deleteFile(io, "big.json") catch {};
     var out2: RulesList = .{ .items = undefined };
     try std.testing.expectError(error.MaxReassembledBytesTooLarge, loadDir(io, a, path, &out2));
 }
