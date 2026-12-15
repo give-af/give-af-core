@@ -92,10 +92,12 @@ fn handleConnection(
     };
     var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server, true }) catch return;
     var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client, !server_mode }) catch {
+        upstream.close(io);
         t1.join();
         return;
     };
     t1.join();
+    upstream.close(io); // unblock the s2c pump
     t2.join();
 }
 
