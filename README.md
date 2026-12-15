@@ -159,7 +159,7 @@ Counters: `give_af_packets_total`, `give_af_bytes_total`,
 `parse_error`, `malformed_datagram`, `split_invalid`),
 `give_af_connections_active`, `give_af_sessions_active`.
 
-### Scraping
+### Metrics
 
 Point Prometheus at the endpoint, e.g. in `prometheus.yml`:
 
