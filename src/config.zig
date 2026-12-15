@@ -1,5 +1,11 @@
 const std = @import("std");
 
+pub const RulesSource = struct {
+    url: []const u8,
+    pubkey: []const u8,
+    cache_dir: []const u8 = ".give-af-cache",
+};
+
 pub const Config = struct {
     listen: []const u8 = "127.0.0.1:25565",
     upstream: []const u8 = "127.0.0.1:25566",
@@ -7,6 +13,7 @@ pub const Config = struct {
     transport: []const u8 = "tcp",
     mode: []const u8 = "client",
     rules_dir: []const u8 = "rules",
+    rules_source: ?RulesSource = null,
     plugins: []const []const u8 = &.{},
     log_level: []const u8 = "info",
 };

@@ -134,6 +134,33 @@ and deferred — not expressive enough for exact bounds.
 ]
 ```
 
+## Signed remote rulesets (post-quantum)
+
+Point `rules_dir` at a local directory (trusted, unsigned) **or** set
+`rules_source` to fetch a signed bundle over git:
+
+```json
+"rules_source": {
+  "url": "https://github.com/give-af/give-af-rules-main",
+  "pubkey": "<hex ML-DSA-65 public key of the publisher>",
+  "cache_dir": ".give-af-cache"
+}
+```
+
+Bundles are signed with **ML-DSA-65 (FIPS 204)** — NIST's post-quantum
+signature standard. Each bundle contains `MANIFEST` (sha256 of every file)
+and `MANIFEST.sig`. On load, give-af clones the repo, verifies the signature
+against the pinned public key, then verifies every file hash. Tampered or
+unsigned bundles are rejected.
+
+Tooling:
+
+```sh
+give-af keygen --out publisher          # writes publisher.pub.hex / publisher.sec.hex
+give-af sign give-af-rules-main --key publisher.sec.hex   # writes MANIFEST + MANIFEST.sig
+give-af verify give-af-rules-main --pubkey <hex>          # standalone verification
+```
+
 ## Native rule plugins (optional)
 
 For complex matching or stateful tracking, rules can be native libraries using
