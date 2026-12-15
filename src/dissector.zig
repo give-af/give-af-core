@@ -7,26 +7,26 @@ pub const Frame = struct {
     raw: []const u8,
 };
 
+/// Streaming frame parser over a fixed-capacity buffer (bounded memory, no
+/// dynamic allocation on the hot path).
 pub const Parser = struct {
-    allocator: std.mem.Allocator,
-    buf: std.ArrayList(u8),
+    buf: []u8,
+    len: usize = 0,
     consumed: usize = 0,
 
-    pub fn init(allocator: std.mem.Allocator) Parser {
-        return .{ .allocator = allocator, .buf = std.ArrayList(u8).init(allocator) };
-    }
-
-    pub fn deinit(self: *Parser) void {
-        self.buf.deinit(self.allocator);
+    pub fn init(buf: []u8) Parser {
+        return .{ .buf = buf };
     }
 
     pub fn feed(self: *Parser, data: []const u8) !void {
-        try self.buf.appendSlice(self.allocator, data);
+        if (self.len + data.len > self.buf.len) return error.BufferFull;
+        @memcpy(self.buf[self.len..][0..data.len], data);
+        self.len += data.len;
     }
 
     pub fn nextFrame(self: *Parser, max_frame: u32) !?Frame {
-        if (self.consumed >= self.buf.items.len) return null;
-        const avail = self.buf.items[self.consumed..];
+        if (self.consumed >= self.len) return null;
+        const avail = self.buf[self.consumed..self.len];
         const len = minecraft.readVarInt(avail) catch |e| switch (e) {
             error.IncompleteVarInt => return null,
             else => return e,
@@ -46,16 +46,16 @@ pub const Parser = struct {
 
     pub fn compact(self: *Parser) void {
         if (self.consumed == 0) return;
-        const remaining = self.buf.items[self.consumed..];
-        std.mem.copyForwards(self.buf.items[0..remaining.len], remaining);
-        self.buf.items.len = remaining.len;
+        const remaining = self.buf[self.consumed..self.len];
+        std.mem.copyForwards(self.buf[0..remaining.len], remaining);
+        self.len = remaining.len;
         self.consumed = 0;
     }
 };
 
 test "parses frame split across chunks" {
-    var p = Parser.init(std.testing.allocator);
-    defer p.deinit();
+    var backing: [64]u8 = undefined;
+    var p = Parser.init(&backing);
     const raw = [_]u8{ 5, 0x00, 1, 2, 3, 4 };
     try p.feed(raw[0..3]);
     try std.testing.expect((try p.nextFrame(1024)) == null);
@@ -68,8 +68,8 @@ test "parses frame split across chunks" {
 }
 
 test "oversized frame is rejected" {
-    var p = Parser.init(std.testing.allocator);
-    defer p.deinit();
+    var backing: [64]u8 = undefined;
+    var p = Parser.init(&backing);
     try p.feed(&.{ 0xFF, 0xFF, 0x7F });
     try std.testing.expectError(error.FrameTooLarge, p.nextFrame(1024));
 }

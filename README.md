@@ -36,7 +36,7 @@ game client ──► give-af (inspect + enforce) ──► game server
 
 ## Quickstart
 
-Requires Zig 0.14.x.
+Requires Zig 0.17.1+.
 
 ```sh
 zig build test          # run unit tests
@@ -50,7 +50,7 @@ Example `config.json`:
 ```json
 {
   "listen": "127.0.0.1:25565",
-  "upstream": "play.example.com:25565",
+  "upstream": "203.0.113.10:25565",
   "protocol": "minecraft",
   "rules_dir": "../give-af-rules-main/rules",
   "plugins": [],

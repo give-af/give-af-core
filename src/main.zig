@@ -5,53 +5,56 @@ const plugin_mod = @import("plugin.zig");
 const proxy = @import("proxy.zig");
 const log = @import("log.zig");
 
-pub fn main() !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+const max_plugins = 16;
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
+
+    var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    defer _ = safe.deinit();
+    const allocator = safe.allocator();
 
     var config_path: []const u8 = "config.json";
-    var args = std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
-    _ = args.next();
-    while (args.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--config")) {
-            config_path = args.next() orelse {
+    const args = try init.minimal.args.toSlice(arena);
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--config")) {
+            i += 1;
+            if (i >= args.len) {
                 std.debug.print("error: --config requires a path\n", .{});
                 return error.MissingConfigPath;
-            };
-        } else if (std.mem.eql(u8, arg, "--help")) {
+            }
+            config_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--help")) {
             std.debug.print("usage: give-af --config <path-to-config.json>\n", .{});
             return;
         }
     }
 
-    const loaded = try config.load(allocator, config_path);
-    defer loaded.arena.deinit();
-    const cfg = loaded.config;
+    const cfg = try config.load(io, arena, config_path);
 
     if (std.mem.eql(u8, cfg.log_level, "debug")) log.setLevel(.debug);
 
-    var rules_arena = std.heap.ArenaAllocator.init(allocator);
-    defer rules_arena.deinit();
-    var rules_list = std.ArrayList(rules_mod.Rules).init(rules_arena.allocator());
-    try rules_mod.loadDir(rules_arena.allocator(), cfg.rules_dir, &rules_list);
-    if (rules_list.items.len == 0) {
+    var rules_list: rules_mod.RulesList = .{ .items = undefined };
+    try rules_mod.loadDir(io, arena, cfg.rules_dir, &rules_list);
+    if (rules_list.len == 0) {
         log.err("no rulesets (*.json) found in '{s}'", .{cfg.rules_dir});
         return error.NoRules;
     }
-    for (rules_list.items) |r| log.info("loaded ruleset '{s}' (protocol={s})", .{ r.name, r.protocol });
+    for (rules_list.slice()) |r| log.info("loaded ruleset '{s}' (protocol={s})", .{ r.name, r.protocol });
 
-    var plugins = std.ArrayList(plugin_mod.Plugin).init(allocator);
+    var plugins: [max_plugins]plugin_mod.Plugin = undefined;
+    var n_plugins: usize = 0;
     defer {
-        for (plugins.items) |*p| p.deinit();
-        plugins.deinit(allocator);
+        for (plugins[0..n_plugins]) |*p| p.deinit();
     }
     for (cfg.plugins) |p| {
-        var pl = try plugin_mod.Plugin.load(p);
-        log.info("loaded plugin '{s}'", .{pl.impl.name});
-        try plugins.append(allocator, pl);
+        if (n_plugins >= max_plugins) return error.TooManyPlugins;
+        plugins[n_plugins] = try plugin_mod.Plugin.load(p);
+        log.info("loaded plugin '{s}'", .{plugins[n_plugins].impl.name});
+        n_plugins += 1;
     }
 
-    try proxy.run(allocator, cfg, rules_list.items, plugins.items);
+    try proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins]);
 }

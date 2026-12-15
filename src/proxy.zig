@@ -6,12 +6,12 @@ const minecraft = @import("minecraft.zig");
 const plugin_mod = @import("plugin.zig");
 const log = @import("log.zig");
 
+const net = std.Io.net;
+
 pub const Direction = enum(u8) { client_to_server = 0, server_to_client = 1 };
 
 const ConnCtx = struct {
-    allocator: std.mem.Allocator,
     rules: []const rules_mod.Rules,
-    plugins: []const plugin_mod.Plugin,
     state: std.atomic.Value(u32),
     pkt_count: std.atomic.Value(u32),
     window_start: std.atomic.Value(i64),
@@ -27,23 +27,25 @@ fn parseHostPort(s: []const u8) !struct { host: []const u8, port: u16 } {
 
 pub fn run(
     allocator: std.mem.Allocator,
+    io: std.Io,
     cfg: config.Config,
     rules: []const rules_mod.Rules,
     plugins: []const plugin_mod.Plugin,
 ) !void {
+    _ = plugins;
     const lp = try parseHostPort(cfg.listen);
     const up = try parseHostPort(cfg.upstream);
-    const listen_addr = try std.net.Address.parseIp(lp.host, lp.port);
-    const upstream_addr = try std.net.Address.parseIp(up.host, up.port);
-    var server = try listen_addr.listen(.{ .reuse_address = true });
-    defer server.deinit();
+    const listen_addr = try net.IpAddress.parseIp4(lp.host, lp.port);
+    const upstream_addr = try net.IpAddress.parseIp4(up.host, up.port);
+    var server = try listen_addr.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
     log.info("listening on {s}, forwarding to {s} (protocol={s})", .{ cfg.listen, cfg.upstream, cfg.protocol });
     while (true) {
-        const client = try server.accept();
+        const client = try server.accept(io);
         const t = std.Thread.spawn(.{}, handleConnection, .{
-            allocator, client, upstream_addr, rules, plugins,
+            allocator, client, upstream_addr, rules,
         }) catch {
-            client.close();
+            client.close(io);
             continue;
         };
         t.detach();
@@ -52,27 +54,27 @@ pub fn run(
 
 fn handleConnection(
     allocator: std.mem.Allocator,
-    client: std.net.Stream,
-    upstream_addr: std.net.Address,
+    client: net.Stream,
+    upstream_addr: net.IpAddress,
     rules: []const rules_mod.Rules,
-    plugins: []const plugin_mod.Plugin,
 ) void {
-    defer client.close();
-    const upstream = std.net.tcpConnectToAddress(allocator, upstream_addr, .{}) catch |e| {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+    defer client.close(io);
+    const upstream = upstream_addr.connect(io, .{ .mode = .stream }) catch |e| {
         log.err("upstream connect failed: {s}", .{@errorName(e)});
         return;
     };
-    defer upstream.close();
+    defer upstream.close(io);
     var ctx = ConnCtx{
-        .allocator = allocator,
         .rules = rules,
-        .plugins = plugins,
         .state = std.atomic.Value(u32).init(@as(u32, @intFromEnum(minecraft.State.handshake))),
         .pkt_count = std.atomic.Value(u32).init(0),
         .window_start = std.atomic.Value(i64).init(std.time.timestamp()),
     };
-    var t1 = std.Thread.spawn(.{}, pump, .{ &ctx, client, upstream, .client_to_server }) catch return;
-    var t2 = std.Thread.spawn(.{}, pump, .{ &ctx, upstream, client, .server_to_client }) catch {
+    var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server }) catch return;
+    var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client }) catch {
         t1.join();
         return;
     };
@@ -80,16 +82,36 @@ fn handleConnection(
     t2.join();
 }
 
-fn pump(ctx: *ConnCtx, from: std.net.Stream, to: std.net.Stream, dir: Direction) void {
+fn pump(
+    allocator: std.mem.Allocator,
+    from: net.Stream,
+    to: net.Stream,
+    ctx: *ConnCtx,
+    dir: Direction,
+) void {
     _ = dir;
-    var parser = dissector.Parser.init(ctx.allocator);
-    defer parser.deinit();
-    var buf: [65536]u8 = undefined;
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+
     const r = ctx.rules[0];
+    const pbuf = allocator.alloc(u8, @as(usize, r.max_frame_bytes) + 8) catch return;
+    defer allocator.free(pbuf);
+    var parser = dissector.Parser.init(pbuf);
+
+    var rbuf: [65536]u8 = undefined;
+    var reader = from.reader(io, &rbuf);
+    var wbuf: [65536]u8 = undefined;
+    var writer = to.writer(io, &wbuf);
+
     while (true) {
-        const n = from.read(&buf) catch break;
-        if (n == 0) break;
-        if (!inspectAndForward(ctx, &parser, r, buf[0..n], to)) break;
+        const chunk = reader.interface.peekGreedy(1) catch break;
+        if (chunk.len == 0) break;
+        if (inspectAndForward(ctx, &parser, r, chunk, &writer.interface)) {
+            reader.interface.toss(chunk.len);
+        } else {
+            break;
+        }
     }
 }
 
@@ -98,7 +120,7 @@ fn inspectAndForward(
     parser: *dissector.Parser,
     r: rules_mod.Rules,
     chunk: []const u8,
-    to: std.net.Stream,
+    writer: *std.Io.Writer,
 ) bool {
     parser.feed(chunk) catch return false;
     const state: minecraft.State = @enumFromInt(ctx.state.load(.seq_cst));
@@ -134,7 +156,8 @@ fn inspectAndForward(
             } else |_| {}
         }
 
-        to.writeAll(frame.raw) catch return false;
+        writer.writeAll(frame.raw) catch return false;
+        writer.flush() catch return false;
         parser.compact();
     }
     return true;

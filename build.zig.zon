@@ -1,6 +1,7 @@
 .{
     .name = .give_af,
     .version = "0.1.0",
-    .minimum_zig_version = "0.14.0",
+    .fingerprint = 0x0000000000000000,
+    .minimum_zig_version = "0.17.1",
     .paths = .{""},
 }
