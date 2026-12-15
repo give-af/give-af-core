@@ -20,9 +20,11 @@ const Session = struct {
     pkt_count: u32,
     window_start: i64,
     flows: [max_plugin_flows]?*anyopaque,
+    reassembler: source.Reassembler,
 };
 
 const UdpCtx = struct {
+    alloc: std.mem.Allocator,
     rules: []const rules_mod.Rules,
     plugins: []const plugin_mod.Plugin,
     listen_sock: *net.Socket,
@@ -63,6 +65,7 @@ pub fn run(
     defer allocator.free(sessions);
 
     var ctx = UdpCtx{
+        .alloc = allocator,
         .rules = rules,
         .plugins = plugins,
         .listen_sock = @constCast(&listen_sock),
@@ -84,10 +87,29 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
     const r = ctx.rules[0];
     const now = std.Io.Clock.real.now(ctx.listen_io).toSeconds();
 
-    const pkt = source.parseDatagram(data) catch |e| {
-        log.warn("dropping datagram from {f}: {s}", .{ from, @errorName(e) });
-        return;
-    };
+    var pkt: source.Packet = undefined;
+    switch (source.parseDatagramHeader(data)) {
+        .single => |p| pkt = p,
+        .invalid => {
+            log.warn("dropping malformed datagram from {f}", .{from});
+            return;
+        },
+        .split => |h| {
+            var si2 = findSession(ctx, from);
+            if (si2 == null) si2 = try createSession(ctx, from, now);
+            const s2 = &ctx.sessions[si2.?];
+            const done = s2.reassembler.add(ctx.alloc, h, now) catch |e| {
+                log.warn("dropping split datagram from {f}: {s}", .{ from, @errorName(e) });
+                return;
+            };
+            const body = done orelse return; // fragment stored, nothing to forward yet
+            defer ctx.alloc.free(@constCast(body));
+            var single: [65536 + 8]u8 = undefined;
+            std.mem.writeInt(u32, single[0..4], source.single_header, .little);
+            @memcpy(single[4..][0..body.len], body);
+            pkt = source.parseDatagramHeader(single[0 .. 4 + body.len]).single;
+        },
+    }
 
     if (rules_mod.verdict(r, pkt.state, pkt.id, @intCast(data.len)) == .drop) {
         log.warn("ruleset '{s}' dropped datagram id=0x{x} len={d} state={s}", .{
@@ -152,6 +174,7 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
             if (s.last_seen < ctx.sessions[oldest].last_seen) oldest = i;
         }
         ctx.sessions[oldest].upstream_sock.close(ctx.listen_io);
+        ctx.sessions[oldest].reassembler.deinit(ctx.alloc);
         ctx.sessions[oldest] = undefined;
         // compact: move last into slot
         ctx.n_sessions -= 1;
@@ -168,6 +191,10 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         .pkt_count = 0,
         .window_start = now,
         .flows = undefined,
+        .reassembler = .{
+            .max_count = ctx.rules[0].max_split_fragments,
+            .max_reassembled = ctx.rules[0].max_reassembled_bytes,
+        },
     };
     @memset(&ctx.sessions[idx].flows, null);
     for (ctx.plugins, 0..) |*p, i| {
