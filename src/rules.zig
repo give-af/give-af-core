@@ -283,7 +283,7 @@ test "loadDir rejects rulesets exceeding safety caps" {
     const path = ".test-rules-cap";
     dir.deleteTree(io, path) catch {};
     defer dir.deleteTree(io, path) catch {};
-    try dir.createDir(io, path, .{});
+    try dir.createDir(io, path, .default_dir);
     var d = try dir.openDir(io, path, .{});
     defer d.close(io);
     const big_frame = "{\"name\":\"x\",\"max_frame_bytes\":999999999}";
