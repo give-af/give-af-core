@@ -1,0 +1,171 @@
+const std = @import("std");
+const config = @import("config.zig");
+const rules_mod = @import("rules.zig");
+const source = @import("source.zig");
+const plugin_mod = @import("plugin.zig");
+const log = @import("log.zig");
+
+const net = std.Io.net;
+
+const max_sessions = 1024;
+const max_datagram = 65536;
+
+const Session = struct {
+    client: net.IpAddress,
+    upstream_sock: net.Socket,
+    thread: std.Thread,
+    last_seen: i64,
+    pkt_count: u32,
+    window_start: i64,
+};
+
+const UdpCtx = struct {
+    rules: []const rules_mod.Rules,
+    listen_sock: *net.Socket,
+    listen_io: std.Io,
+    upstream_addr: net.IpAddress,
+    sessions: []Session,
+    n_sessions: usize,
+};
+
+fn parseHostPort(s: []const u8) !struct { host: []const u8, port: u16 } {
+    const idx = std.mem.lastIndexOfScalar(u8, s, ':') orelse return error.InvalidAddress;
+    return .{
+        .host = s[0..idx],
+        .port = try std.fmt.parseInt(u16, s[idx + 1 ..], 10),
+    };
+}
+
+pub fn run(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.Config,
+    rules: []const rules_mod.Rules,
+    plugins: []const plugin_mod.Plugin,
+) !void {
+    _ = plugins;
+    const lp = try parseHostPort(cfg.listen);
+    const up = try parseHostPort(cfg.upstream);
+    const listen_addr = try net.IpAddress.parseIp4(lp.host, lp.port);
+    const upstream_addr = try net.IpAddress.parseIp4(up.host, up.port);
+
+    const listen_sock = try listen_addr.bind(io, .{ .mode = .dgram, .protocol = .udp });
+    defer listen_sock.close(io);
+    log.info("udp listening on {s}, forwarding to {s} (protocol={s})", .{ cfg.listen, cfg.upstream, cfg.protocol });
+
+    const sessions = try allocator.alloc(Session, max_sessions);
+    defer allocator.free(sessions);
+
+    var ctx = UdpCtx{
+        .rules = rules,
+        .listen_sock = @constCast(&listen_sock),
+        .listen_io = io,
+        .upstream_addr = upstream_addr,
+        .sessions = sessions,
+        .n_sessions = 0,
+    };
+
+    var buf: [max_datagram]u8 = undefined;
+    while (true) {
+        const msg = listen_sock.receive(io, &buf) catch continue;
+        handleDatagram(&ctx, msg.from, msg.data[0..msg.data.len]) catch continue;
+    }
+}
+
+fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
+    const r = ctx.rules[0];
+    const now = std.Io.Clock.real.now(ctx.listen_io).toSeconds();
+
+    const pkt = source.parseDatagram(data) catch |e| {
+        log.warn("dropping datagram from {f}: {s}", .{ from, @errorName(e) });
+        return;
+    };
+
+    if (rules_mod.verdict(r, pkt.state, pkt.id, @intCast(data.len)) == .drop) {
+        log.warn("ruleset '{s}' dropped datagram id=0x{x} len={d} state={s}", .{
+            r.name, pkt.id, data.len, pkt.state,
+        });
+        return;
+    }
+    if (rules_mod.fieldRulesFor(r, pkt.state, pkt.id)) |fr| {
+        rules_mod.validateFields(fr, pkt.payload) catch |e| {
+            log.warn("ruleset '{s}' dropped datagram id=0x{x}: invalid fields: {s}", .{
+                r.name, pkt.id, @errorName(e),
+            });
+            return;
+        };
+    }
+
+    var si = findSession(ctx, from);
+    if (si == null) si = try createSession(ctx, from, now);
+    const s = &ctx.sessions[si.?];
+
+    if (now != s.window_start) {
+        s.window_start = now;
+        s.pkt_count = 0;
+    }
+    s.pkt_count += 1;
+    if (s.pkt_count > r.rate_limit_packets_per_sec) {
+        log.warn("rate limit exceeded ({d} pkt/s) from {f}, dropping", .{ r.rate_limit_packets_per_sec, from });
+        return;
+    }
+    s.last_seen = now;
+
+    s.upstream_sock.send(ctx.listen_io, &ctx.upstream_addr, data) catch |e| {
+        log.warn("upstream send failed: {s}", .{@errorName(e)});
+    };
+}
+
+fn findSession(ctx: *UdpCtx, from: net.IpAddress) ?usize {
+    for (ctx.sessions[0..ctx.n_sessions], 0..) |*s, i| {
+        var a: [64]u8 = undefined;
+        var b: [64]u8 = undefined;
+        const as = std.mem.print(&a, "{f}", .{s.client}) catch continue;
+        const bs = std.mem.print(&b, "{f}", .{from}) catch continue;
+        if (std.mem.eql(u8, as, bs)) return i;
+    }
+    return null;
+}
+
+fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
+    if (ctx.n_sessions >= max_sessions) {
+        // evict oldest
+        var oldest: usize = 0;
+        for (ctx.sessions[0..ctx.n_sessions], 0..) |*s, i| {
+            if (s.last_seen < ctx.sessions[oldest].last_seen) oldest = i;
+        }
+        ctx.sessions[oldest].upstream_sock.close(ctx.listen_io);
+        ctx.sessions[oldest] = undefined;
+        // compact: move last into slot
+        ctx.n_sessions -= 1;
+        ctx.sessions[oldest] = ctx.sessions[ctx.n_sessions];
+    }
+    const upstream_sock = try (net.IpAddress{ .ip4 = net.Ip4Address.unspecified(0) }).bind(ctx.listen_io, .{ .mode = .dgram, .protocol = .udp });
+    const idx = ctx.n_sessions;
+    ctx.n_sessions += 1;
+    ctx.sessions[idx] = .{
+        .client = from,
+        .upstream_sock = upstream_sock,
+        .thread = undefined,
+        .last_seen = now,
+        .pkt_count = 0,
+        .window_start = now,
+    };
+    const t = try std.Thread.spawn(.{}, responsePump, .{ ctx, idx });
+    ctx.sessions[idx].thread = t;
+    return idx;
+}
+
+fn responsePump(ctx: *UdpCtx, idx: usize) void {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+    var buf: [max_datagram]u8 = undefined;
+    while (true) {
+        const msg = ctx.sessions[idx].upstream_sock.receive(io, &buf) catch break;
+        const r = ctx.rules[0];
+        const pkt = source.parseDatagram(msg.data[0..msg.data.len]) catch continue;
+        if (rules_mod.verdict(r, pkt.state, pkt.id, @intCast(msg.data.len)) == .drop) continue;
+        ctx.listen_sock.send(ctx.listen_io, &ctx.sessions[idx].client, msg.data[0..msg.data.len]) catch break;
+    }
+}

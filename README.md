@@ -21,8 +21,9 @@ game client ──► give-af (inspect + enforce) ──► game server
 
 | Module | File | Responsibility |
 |---|---|---|
-| Proxy engine | `src/proxy.zig` | TCP accept/forward, per-connection state, rate limiting |
-| Protocol dissector | `src/dissector.zig`, `src/minecraft.zig` | Streaming frame parser (VarInt length-prefixed), per-state packet validation |
+| TCP proxy | `src/proxy.zig` | accept/forward, per-connection state, rate limiting |
+| UDP proxy | `src/udp_proxy.zig` | per-client sessions, datagram validation + forwarding |
+| Protocol dissectors | `src/dissector.zig`, `src/minecraft.zig`, `src/source.zig` | Minecraft: streaming VarInt framing; Source: UDP datagram header + packet id |
 | Rule engine | `src/rules.zig` | Human-readable JSON rulesets, compiled/loaded at startup: size limits, packet-ID allowlists, rate limits |
 | Plugin host | `src/plugin.zig`, `include/gaf_plugin.h` | Optional native rules (stable C ABI) for complex stateful matching |
 | Config | `src/config.zig` | JSON runtime config |
@@ -52,11 +53,15 @@ Example `config.json`:
   "listen": "127.0.0.1:25565",
   "upstream": "203.0.113.10:25565",
   "protocol": "minecraft",
+  "transport": "tcp",
   "rules_dir": "../give-af-rules-main/rules",
   "plugins": [],
   "log_level": "info"
 }
 ```
+
+For UDP games (e.g. Source engine) set `"transport": "udp"` and
+`"protocol": "source"` with a Source ruleset.
 
 Point your game at `127.0.0.1:25565`; `give-af` forwards to the upstream server.
 

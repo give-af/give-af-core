@@ -3,18 +3,10 @@ const minecraft = @import("minecraft.zig");
 
 pub const max_rulesets = 64;
 
-pub const StateLimits = struct {
-    handshake: u32 = 1024,
-    status: u32 = 4096,
-    login: u32 = 65536,
-    play: u32 = 2097152,
-};
-
-pub const AllowedIds = struct {
-    handshake: []const u32 = &.{0},
-    status: []const u32 = &.{0, 1},
-    login: []const u32 = &.{0, 1, 2, 3},
-    play: ?[]const u32 = null,
+pub const StateRule = struct {
+    name: []const u8,
+    max_bytes: u32 = 2097152,
+    allowed_ids: ?[]const u32 = null,
 };
 
 pub const FieldType = enum {
@@ -48,9 +40,8 @@ pub const Rules = struct {
     name: []const u8,
     protocol: []const u8 = "minecraft",
     max_frame_bytes: u32 = 2097152,
-    state_limits: StateLimits = .{},
-    allowed_ids: AllowedIds = .{},
     rate_limit_packets_per_sec: u32 = 200,
+    states: []const StateRule = &.{},
     field_rules: []const FieldRules = &.{},
 };
 
@@ -65,48 +56,33 @@ pub const RulesList = struct {
 
 pub const Verdict = enum { pass, drop };
 
-pub fn stateLimit(r: Rules, state: minecraft.State) u32 {
-    return switch (state) {
-        .handshake => r.state_limits.handshake,
-        .status => r.state_limits.status,
-        .login => r.state_limits.login,
-        .play => r.state_limits.play,
-        .unknown => r.max_frame_bytes,
-    };
+pub fn stateRule(r: Rules, state: []const u8) ?StateRule {
+    for (r.states) |s| {
+        if (std.mem.eql(u8, s.name, state)) return s;
+    }
+    return null;
 }
 
-pub fn allowedId(r: Rules, state: minecraft.State, id: u32) bool {
-    const list: ?[]const u32 = switch (state) {
-        .handshake => r.allowed_ids.handshake,
-        .status => r.allowed_ids.status,
-        .login => r.allowed_ids.login,
-        .play => r.allowed_ids.play,
-        .unknown => null,
-    };
-    const l = list orelse return true;
+pub fn allowedId(sr: ?StateRule, id: u32) bool {
+    const s = sr orelse return true;
+    const l = s.allowed_ids orelse return true;
     for (l) |a| if (a == id) return true;
     return false;
 }
 
-pub fn verdict(r: Rules, state: minecraft.State, id: u32, frame_len: u32) Verdict {
+pub fn verdict(r: Rules, state: []const u8, id: u32, frame_len: u32) Verdict {
     if (frame_len > r.max_frame_bytes) return .drop;
-    if (frame_len > stateLimit(r, state)) return .drop;
-    if (!allowedId(r, state, id)) return .drop;
+    const sr = stateRule(r, state);
+    if (sr) |s| {
+        if (frame_len > s.max_bytes) return .drop;
+    }
+    if (!allowedId(sr, id)) return .drop;
     return .pass;
 }
 
-pub fn fieldRulesFor(r: Rules, state: minecraft.State, id: u32) ?FieldRules {
+pub fn fieldRulesFor(r: Rules, state: []const u8, id: u32) ?FieldRules {
     for (r.field_rules) |fr| {
-        if (fr.packet_id != id) continue;
-        const fr_state: minecraft.State = if (std.mem.eql(u8, fr.state, "handshake"))
-            .handshake
-        else if (std.mem.eql(u8, fr.state, "status"))
-            .status
-        else if (std.mem.eql(u8, fr.state, "login"))
-            .login
-        else
-            .play;
-        if (fr_state == state) return fr;
+        if (fr.packet_id == id and std.mem.eql(u8, fr.state, state)) return fr;
     }
     return null;
 }
@@ -171,15 +147,20 @@ pub fn loadDir(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8, out: 
 
 test "verdict drops oversized frame" {
     const r = Rules{ .name = "t" };
-    try std.testing.expectEqual(Verdict.drop, verdict(r, .play, 0x00, r.max_frame_bytes + 1));
-    try std.testing.expectEqual(Verdict.pass, verdict(r, .play, 0x00, r.max_frame_bytes));
+    try std.testing.expectEqual(Verdict.drop, verdict(r, "play", 0x00, r.max_frame_bytes + 1));
+    try std.testing.expectEqual(Verdict.pass, verdict(r, "play", 0x00, r.max_frame_bytes));
 }
 
-test "verdict drops disallowed packet id per state" {
-    const r = Rules{ .name = "t" };
-    try std.testing.expectEqual(Verdict.drop, verdict(r, .handshake, 1, 10));
-    try std.testing.expectEqual(Verdict.pass, verdict(r, .handshake, 0, 10));
-    try std.testing.expectEqual(Verdict.pass, verdict(r, .play, 0x40, 10));
+test "verdict uses per-state rules" {
+    const r = Rules{ .name = "t", .states = &.{
+        .{ .name = "handshake", .max_bytes = 1024, .allowed_ids = &.{0} },
+        .{ .name = "play", .max_bytes = 4096 },
+    } };
+    try std.testing.expectEqual(Verdict.drop, verdict(r, "handshake", 1, 10));
+    try std.testing.expectEqual(Verdict.pass, verdict(r, "handshake", 0, 10));
+    try std.testing.expectEqual(Verdict.drop, verdict(r, "play", 0x40, 5000));
+    try std.testing.expectEqual(Verdict.pass, verdict(r, "play", 0x40, 10));
+    try std.testing.expectEqual(Verdict.pass, verdict(r, "unknown_state", 0x99, 10));
 }
 
 test "field validation: varint max_value" {
@@ -225,9 +206,9 @@ test "fieldRulesFor matches state and packet id" {
     const r = Rules{ .name = "t", .field_rules = &.{
         .{ .state = "play", .packet_id = 0x05, .fields = &.{} },
     } };
-    try std.testing.expect(fieldRulesFor(r, .play, 0x05) != null);
-    try std.testing.expect(fieldRulesFor(r, .play, 0x06) == null);
-    try std.testing.expect(fieldRulesFor(r, .login, 0x05) == null);
+    try std.testing.expect(fieldRulesFor(r, "play", 0x05) != null);
+    try std.testing.expect(fieldRulesFor(r, "play", 0x06) == null);
+    try std.testing.expect(fieldRulesFor(r, "login", 0x05) == null);
 }
 
 test "parse rules from json with defaults" {
@@ -238,17 +219,18 @@ test "parse rules from json with defaults" {
     try std.testing.expectEqualStrings("mc", parsed.value.name);
     try std.testing.expectEqual(@as(u32, 1000), parsed.value.max_frame_bytes);
     try std.testing.expectEqual(@as(u32, 50), parsed.value.rate_limit_packets_per_sec);
-    try std.testing.expectEqual(@as(u32, 4096), parsed.value.state_limits.status);
 }
 
-test "parse field_rules from json" {
-    const json = "{\"name\":\"mc\",\"field_rules\":[{\"state\":\"play\",\"packet_id\":5,\"packet_name\":\"chat_message\",\"fields\":[{\"type\":\"string\",\"max_len\":256}]}]}";
+test "parse states and field_rules from json" {
+    const json = "{\"name\":\"src\",\"protocol\":\"source\",\"states\":[{\"name\":\"play\",\"max_bytes\":1400,\"allowed_ids\":[0,1,84]}],\"field_rules\":[{\"state\":\"play\",\"packet_id\":5,\"packet_name\":\"chat\",\"fields\":[{\"type\":\"string\",\"max_len\":256}]}]}";
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const parsed = try std.json.parseFromSlice(Rules, arena.allocator(), json, .{});
+    try std.testing.expectEqual(@as(usize, 1), parsed.value.states.len);
+    try std.testing.expectEqualStrings("play", parsed.value.states[0].name);
+    try std.testing.expectEqual(@as(u32, 1400), parsed.value.states[0].max_bytes);
+    try std.testing.expectEqual(@as(usize, 3), parsed.value.states[0].allowed_ids.?.len);
     try std.testing.expectEqual(@as(usize, 1), parsed.value.field_rules.len);
-    try std.testing.expectEqual(@as(u32, 5), parsed.value.field_rules[0].packet_id);
-    try std.testing.expectEqualStrings("chat_message", parsed.value.field_rules[0].packet_name.?);
     try std.testing.expectEqual(FieldType.string, parsed.value.field_rules[0].fields[0].type);
     try std.testing.expectEqual(@as(?u32, 256), parsed.value.field_rules[0].fields[0].max_len);
 }
