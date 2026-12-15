@@ -172,7 +172,7 @@ test "bundle: manifest build, sign, verify roundtrip" {
     const path = ".test-remote-tmp";
     dir.deleteTree(io, path) catch {};
     defer dir.deleteTree(io, path) catch {};
-    try dir.makeDir(io, path, .{});
+    try dir.createDir(io, path, .{});
     try writeTestFile(io, path, "b.json", "{\"b\":1}\n");
     try writeTestFile(io, path, "a.json", "{\"a\":2}\n");
 
@@ -200,7 +200,7 @@ test "bundle: tampered file is rejected (HashMismatch)" {
     const path = ".test-remote-tmp2";
     dir.deleteTree(io, path) catch {};
     defer dir.deleteTree(io, path) catch {};
-    try dir.makeDir(io, path, .{});
+    try dir.createDir(io, path, .{});
     try writeTestFile(io, path, "rules.json", "original\n");
     const kp = try pqc.generateKeyPair(io);
     try signBundle(io, a, path, kp);
@@ -220,7 +220,7 @@ test "bundle: tampered manifest fails signature check" {
     const path = ".test-remote-tmp3";
     dir.deleteTree(io, path) catch {};
     defer dir.deleteTree(io, path) catch {};
-    try dir.makeDir(io, path, .{});
+    try dir.createDir(io, path, .{});
     try writeTestFile(io, path, "rules.json", "original\n");
     const kp = try pqc.generateKeyPair(io);
     try signBundle(io, a, path, kp);
@@ -239,7 +239,7 @@ test "bundle: wrong pinned key is rejected" {
     const path = ".test-remote-tmp4";
     dir.deleteTree(io, path) catch {};
     defer dir.deleteTree(io, path) catch {};
-    try dir.makeDir(io, path, .{});
+    try dir.createDir(io, path, .{});
     try writeTestFile(io, path, "rules.json", "original\n");
     const kp = try pqc.generateKeyPair(io);
     try signBundle(io, a, path, kp);
@@ -258,7 +258,7 @@ test "bundle: unlisted extra file is rejected" {
     const path = ".test-remote-tmp5";
     dir.deleteTree(io, path) catch {};
     defer dir.deleteTree(io, path) catch {};
-    try dir.makeDir(io, path, .{});
+    try dir.createDir(io, path, .{});
     try writeTestFile(io, path, "rules.json", "original\n");
     const kp = try pqc.generateKeyPair(io);
     try signBundle(io, a, path, kp);
