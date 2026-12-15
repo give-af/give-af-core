@@ -71,7 +71,7 @@ fn handleConnection(
         .rules = rules,
         .state = std.atomic.Value(u32).init(@as(u32, @intFromEnum(minecraft.State.handshake))),
         .pkt_count = std.atomic.Value(u32).init(0),
-        .window_start = std.atomic.Value(i64).init(std.time.timestamp()),
+        .window_start = std.atomic.Value(i64).init(std.Io.Clock.real.now(io).toSeconds()),
     };
     var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server }) catch return;
     var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client }) catch {
@@ -107,7 +107,7 @@ fn pump(
     while (true) {
         const chunk = reader.interface.peekGreedy(1) catch break;
         if (chunk.len == 0) break;
-        if (inspectAndForward(ctx, &parser, r, chunk, &writer.interface)) {
+        if (inspectAndForward(ctx, io, &parser, r, chunk, &writer.interface)) {
             reader.interface.toss(chunk.len);
         } else {
             break;
@@ -117,6 +117,7 @@ fn pump(
 
 fn inspectAndForward(
     ctx: *ConnCtx,
+    io: std.Io,
     parser: *dissector.Parser,
     r: rules_mod.Rules,
     chunk: []const u8,
@@ -130,7 +131,7 @@ fn inspectAndForward(
             return false;
         } orelse break;
 
-        const now = std.time.timestamp();
+        const now = std.Io.Clock.real.now(io).toSeconds();
         if (now != ctx.window_start.load(.seq_cst)) {
             ctx.window_start.store(now, .seq_cst);
             ctx.pkt_count.store(0, .seq_cst);
