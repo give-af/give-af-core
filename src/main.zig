@@ -45,11 +45,13 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, cfg.log_level, "debug")) log.setLevel(.debug);
 
     var rules_list: rules_mod.RulesList = .{ .items = undefined };
+    var rules_base: []const u8 = cfg.rules_dir;
     if (cfg.rules_source) |src| {
         log.info("fetching signed ruleset from {s}", .{src.url});
         try remote.fetchAndVerify(io, allocator, src.url, src.pubkey, src.cache_dir);
         log.info("signature + file hashes verified (ML-DSA-65)", .{});
         try rules_mod.loadDir(io, arena, src.cache_dir, &rules_list);
+        rules_base = src.cache_dir;
     } else {
         try rules_mod.loadDir(io, arena, cfg.rules_dir, &rules_list);
     }
@@ -64,6 +66,18 @@ pub fn main(init: std.process.Init) !void {
     defer {
         for (plugins[0..n_plugins]) |*p| p.deinit();
     }
+    // Rule libraries shipped inside the (verified) rules bundle:
+    const libs_dir = try std.fmt.allocPrint(arena, "{s}/libs", .{rules_base});
+    var lib_list: std.ArrayList(plugin_mod.Plugin) = .empty;
+    try plugin_mod.loadDir(io, arena, libs_dir, &lib_list);
+    for (lib_list.items) |pl| {
+        if (n_plugins >= max_plugins) return error.TooManyPlugins;
+        plugins[n_plugins] = pl;
+        log.info("loaded rule library '{s}' from bundle", .{pl.impl.name});
+        n_plugins += 1;
+    }
+    lib_list.deinit(arena);
+    // Explicitly configured local plugins:
     for (cfg.plugins) |p| {
         if (n_plugins >= max_plugins) return error.TooManyPlugins;
         plugins[n_plugins] = try plugin_mod.Plugin.load(p);

@@ -10,8 +10,12 @@ const net = std.Io.net;
 
 pub const Direction = enum(u8) { client_to_server = 0, server_to_client = 1 };
 
+const max_plugin_flows = 16;
+
 const ConnCtx = struct {
     rules: []const rules_mod.Rules,
+    plugins: []const plugin_mod.Plugin,
+    flows: [max_plugin_flows]?*anyopaque,
     state: std.atomic.Value(u32),
     pkt_count: std.atomic.Value(u32),
     window_start: std.atomic.Value(i64),
@@ -32,7 +36,6 @@ pub fn run(
     rules: []const rules_mod.Rules,
     plugins: []const plugin_mod.Plugin,
 ) !void {
-    _ = plugins;
     const lp = try parseHostPort(cfg.listen);
     const up = try parseHostPort(cfg.upstream);
     const listen_addr = try net.IpAddress.parseIp4(lp.host, lp.port);
@@ -46,7 +49,7 @@ pub fn run(
     while (true) {
         const client = try server.accept(io);
         const t = std.Thread.spawn(.{}, handleConnection, .{
-            allocator, client, upstream_addr, rules, server_mode,
+            allocator, client, upstream_addr, rules, plugins, server_mode,
         }) catch {
             client.close(io);
             continue;
@@ -60,6 +63,7 @@ fn handleConnection(
     client: net.Stream,
     upstream_addr: net.IpAddress,
     rules: []const rules_mod.Rules,
+    plugins: []const plugin_mod.Plugin,
     server_mode: bool,
 ) void {
     var threaded: std.Io.Threaded = .init_single_threaded;
@@ -73,9 +77,18 @@ fn handleConnection(
     defer upstream.close(io);
     var ctx = ConnCtx{
         .rules = rules,
+        .plugins = plugins,
+        .flows = undefined,
         .state = std.atomic.Value(u32).init(@as(u32, @intFromEnum(minecraft.State.handshake))),
         .pkt_count = std.atomic.Value(u32).init(0),
         .window_start = std.atomic.Value(i64).init(std.Io.Clock.real.now(io).toSeconds()),
+    };
+    @memset(&ctx.flows, null);
+    for (plugins, 0..) |*p, i| {
+        if (i < max_plugin_flows) ctx.flows[i] = p.flowOpen();
+    }
+    defer for (plugins, 0..) |*p, i| {
+        if (i < max_plugin_flows) p.flowClose(ctx.flows[i]);
     };
     var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server, true }) catch return;
     var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client, !server_mode }) catch {
@@ -175,6 +188,15 @@ fn inspectAndForward(
                 });
                 return false;
             };
+        }
+
+        for (ctx.plugins, 0..) |*p, i| {
+            const flow = if (i < max_plugin_flows) ctx.flows[i] else null;
+            const pv = p.onPacket(flow, @intFromEnum(state), frame.packet_id, @intFromEnum(Direction.client_to_server), frame.raw);
+            if (pv == 1) {
+                log.warn("plugin '{s}' dropped packet id=0x{x} len={d}", .{ p.impl.name, frame.packet_id, frame.raw.len });
+                return false;
+            }
         }
 
         if (state == .handshake and frame.packet_id == 0) {
