@@ -119,7 +119,7 @@ fn optValue(args: []const []const u8, flag: []const u8) ?[]const u8 {
 
 fn writeTextFile(io: std.Io, path: []const u8, text: []const u8, mode: u32) !void {
     const dir = std.Io.Dir.cwd();
-    const file = try dir.createFile(io, path, .{ .mode = mode });
+    const file = try dir.createFile(io, path, .{ .permissions = std.Io.File.Permissions.fromMode(mode) });
     defer file.close(io);
     var buf: [4096]u8 = undefined;
     var w = file.writerStreaming(io, &buf);
