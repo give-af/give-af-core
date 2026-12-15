@@ -53,7 +53,7 @@ pub fn signBundle(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8, kp
     const manifest = try buildManifest(io, arena, dir_path);
     const sig = try pqc.sign(kp, manifest);
     try writeFile(io, arena, dir_path, manifest_name, manifest);
-    try writeFile(io, arena, dir_path, sig_name, sig[0..]);
+    try writeFile(io, arena, dir_path, sig_name, std.mem.asBytes(&sig));
 }
 
 fn writeFile(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8, name: []const u8, data: []const u8) !void {
