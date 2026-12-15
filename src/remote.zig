@@ -36,7 +36,6 @@ fn collectFiles(io: std.Io, arena: std.mem.Allocator, root: []const u8, dir_path
     while (try it.next(io)) |entry| {
         const full = try std.fs.path.join(arena, &.{ dir_path, entry.name });
         const rel = try std.fs.path.join(arena, &.{ root, entry.name });
-        // rel should be relative to root; compute by stripping root prefix
         const relpath = if (std.mem.startsWith(u8, rel, root ++ "/")) rel[root.len + 1 ..] else rel;
         switch (entry.kind) {
             .file => try names.append(arena, try arena.dupe(u8, relpath)),
@@ -49,7 +48,6 @@ fn collectFiles(io: std.Io, arena: std.mem.Allocator, root: []const u8, dir_path
 pub fn signBundle(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8, kp: pqc.KeyPair) !void {
     const manifest = try buildManifest(io, arena, dir_path);
     const sig = try pqc.sign(kp, manifest);
-    const dir = std.Io.Dir.cwd();
     try writeFile(io, arena, dir_path, manifest_name, manifest);
     try writeFile(io, arena, dir_path, sig_name, &sig);
 }
