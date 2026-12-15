@@ -18,9 +18,7 @@ pub fn keyPairFromSecretKey(sk: SecretKey) !KeyPair {
 }
 
 pub fn sign(kp: KeyPair, msg: []const u8) !Signature {
-    var sig: Signature = undefined;
-    try kp.sign(msg, &sig);
-    return sig;
+    return kp.sign(msg, null);
 }
 
 pub fn verify(pk: PublicKey, msg: []const u8, sig: Signature) !void {
