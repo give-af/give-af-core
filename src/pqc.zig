@@ -24,7 +24,7 @@ pub fn sign(kp: KeyPair, msg: []const u8) !Signature {
 }
 
 pub fn verify(pk: PublicKey, msg: []const u8, sig: Signature) !void {
-    try Sig.verify(sig, msg, pk);
+    try sig.verify(msg, pk);
 }
 
 pub fn publicKeyFromBytes(bytes: []const u8) !PublicKey {
@@ -40,12 +40,23 @@ pub fn secretKeyFromBytes(bytes: []const u8) !SecretKey {
 pub fn sha256Hex(msg: []const u8) [64]u8 {
     var out: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(msg, &out, .{});
-    return hexEncode(&out);
+    return hexEncodeFixed(32, &out);
 }
 
-pub fn hexEncode(bytes: []const u8) [bytes.len * 2]u8 {
+pub fn hexEncodeFixed(comptime n: usize, bytes: *const [n]u8) [n * 2]u8 {
     const table = "0123456789abcdef";
-    var out: [bytes.len * 2]u8 = undefined;
+    var out: [n * 2]u8 = undefined;
+    for (bytes, 0..) |b, i| {
+        out[i * 2] = table[b >> 4];
+        out[i * 2 + 1] = table[b & 0xF];
+    }
+    return out;
+}
+
+pub fn hexEncode(gpa: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    const out = try gpa.alloc(u8, bytes.len * 2);
+    errdefer gpa.free(out);
+    const table = "0123456789abcdef";
     for (bytes, 0..) |b, i| {
         out[i * 2] = table[b >> 4];
         out[i * 2 + 1] = table[b & 0xF];
@@ -95,7 +106,7 @@ test "ml-dsa-65 rejects tampered message" {
 
 test "hex roundtrip" {
     const bytes = [_]u8{ 0x00, 0xAB, 0xFF, 0x10 };
-    const hex = hexEncode(&bytes);
+    const hex = hexEncodeFixed(4, &bytes);
     try std.testing.expectEqualStrings("00abff10", &hex);
     const back = try hexDecode(std.testing.allocator, &hex);
     defer std.testing.allocator.free(back);

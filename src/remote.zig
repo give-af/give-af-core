@@ -7,7 +7,8 @@ pub const sig_name = "MANIFEST.sig";
 /// Builds the manifest text: one "<sha256hex>  <relpath>" line per file
 /// (excluding the manifest and its signature), sorted by path.
 pub fn buildManifest(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8) ![]u8 {
-    var names = std.ArrayList([]const u8).init(arena);
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(arena);
     try collectFiles(io, arena, dir_path, dir_path, &names);
     std.mem.sort([]const u8, names.items, {}, struct {
         fn less(_: void, a: []const u8, b: []const u8) bool {
@@ -15,7 +16,7 @@ pub fn buildManifest(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8)
         }
     }.less);
 
-    var out = std.ArrayList(u8).init(arena);
+    var out: std.ArrayList(u8) = .empty;
     const w = out.writer(arena);
     for (names.items) |rel| {
         if (std.mem.endsWith(u8, rel, manifest_name) or std.mem.endsWith(u8, rel, sig_name)) continue;
@@ -25,7 +26,7 @@ pub fn buildManifest(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8)
         const hex = pqc.sha256Hex(data);
         try w.print("{s}  {s}\n", .{ &hex, rel });
     }
-    return out.toOwnedSlice(arena);
+    return out.toOwnedSlice(arena); // allocator arg on unmanaged list
 }
 
 fn collectFiles(io: std.Io, arena: std.mem.Allocator, root: []const u8, dir_path: []const u8, names: *std.ArrayList([]const u8)) !void {
@@ -38,7 +39,7 @@ fn collectFiles(io: std.Io, arena: std.mem.Allocator, root: []const u8, dir_path
         const rel = try std.fs.path.join(arena, &.{ root, entry.name });
         const relpath = if (std.mem.startsWith(u8, rel, root ++ "/")) rel[root.len + 1 ..] else rel;
         switch (entry.kind) {
-            .file => try names.append(arena, try arena.dupe(u8, relpath)),
+            .file => try names.append(arena, try arena.dupe(u8, relpath)), // ok: append takes allocator in unmanaged list
             .directory => try collectFiles(io, arena, root, full, names),
             else => {},
         }

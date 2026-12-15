@@ -114,14 +114,14 @@ fn readTextFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![]u8 {
 fn cmdKeygen(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !void {
     const out = optValue(args, "--out") orelse return error.MissingOut;
     const kp = try pqc.generateKeyPair(io);
-    const pub_hex = pqc.hexEncode(std.mem.asBytes(&kp.public_key));
-    const sec_hex = pqc.hexEncode(std.mem.asBytes(&kp.secret_key));
+    const pub_hex = try pqc.hexEncode(arena, std.mem.asBytes(&kp.public_key));
+    const sec_hex = try pqc.hexEncode(arena, std.mem.asBytes(&kp.secret_key));
     const pub_path = try std.fmt.allocPrint(arena, "{s}.pub.hex", .{out});
     const sec_path = try std.fmt.allocPrint(arena, "{s}.sec.hex", .{out});
-    try writeTextFile(io, pub_path, &pub_hex);
-    try writeTextFile(io, sec_path, &sec_hex);
+    try writeTextFile(io, pub_path, pub_hex);
+    try writeTextFile(io, sec_path, sec_hex);
     std.debug.print("ML-DSA-65 keypair generated\npublic key ({s}):\n{s}\nsecret key: {s} (keep private!)\n", .{
-        pub_path, &pub_hex, sec_path,
+        pub_path, pub_hex, sec_path,
     });
 }
 
