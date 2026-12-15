@@ -53,6 +53,7 @@ pub fn parseDatagramHeader(d: []const u8) DatagramKind {
 
 pub fn parseDatagram(d: []const u8) !Packet {
     if (d.len < 5) return error.DatagramTooShort;
+    if (std.mem.readInt(u32, d[0..4], .little) == split_header) return error.SplitPacketRejected;
     return switch (parseDatagramHeader(d)) {
         .single => |p| p,
         .split => error.SplitPacketRejected,
