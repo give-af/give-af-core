@@ -13,16 +13,16 @@ pub fn buildManifest(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8)
     std.mem.sort([]const u8, names.items, {}, lessThanStr);
 
     var out: std.ArrayList(u8) = .empty;
-    const w = out.writer(arena);
     for (names.items) |rel| {
         if (std.mem.endsWith(u8, rel, manifest_name) or std.mem.endsWith(u8, rel, sig_name)) continue;
         const full = try std.fs.path.join(arena, &.{ dir_path, rel });
         const dir = std.Io.Dir.cwd();
         const data = try dir.readFileAlloc(io, full, arena, .limited(64 << 20));
         const hex = pqc.sha256Hex(data);
-        try w.print("{s}  {s}\n", .{ &hex, rel });
+        const line = try std.fmt.allocPrint(arena, "{s}  {s}\n", .{ &hex, rel });
+        try out.appendSlice(arena, line);
     }
-    return out.toOwnedSlice(arena); // allocator arg on unmanaged list
+    return out.toOwnedSlice(arena);
 }
 
 fn lessThanStr(_: void, a: []const u8, b: []const u8) bool {
