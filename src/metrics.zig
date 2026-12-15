@@ -72,7 +72,7 @@ pub fn render(buf: []u8) []const u8 {
 pub fn startServer(allocator: std.mem.Allocator, io: std.Io, addr_str: []const u8) !void {
     const idx = std.mem.lastIndexOfScalar(u8, addr_str, ':') orelse return error.InvalidAddress;
     const addr = try net.IpAddress.parseIp4(addr_str[0..idx], try std.fmt.parseInt(u16, addr_str[idx + 1 ..], 10));
-    var server = try addr.listen(io, .{ .reuse_address = true });
+    const server = try addr.listen(io, .{ .reuse_address = true });
     const t = try std.Thread.spawn(.{}, serveLoop, .{ allocator, server, io });
     t.detach();
     log.info("metrics endpoint on http://{s}/metrics", .{addr_str});
