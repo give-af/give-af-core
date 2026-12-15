@@ -227,12 +227,23 @@ test "udp proxy: forwards valid datagram, drops invalid one" {
     var bad: [8]u8 = @splat(0x42);
     _ = try sock.send(io, &listen_addr, &bad);
 
-    // valid A2S_INFO datagram -> forwarded
+    // valid A2S_INFO datagram -> forwarded; retry because the proxy may not
+    // have bound the listen port yet (UDP sends to an unbound port are lost)
     const good = buildA2SInfo();
     const good_len = 5 + "Source Engine Query\x00".len;
-    _ = try sock.send(io, &listen_addr, good[0..good_len]);
-
-    const ok = spinUntil(udp_upstream_len.load(.seq_cst) >= good_len, 100_000_000);
+    var ok = false;
+    var tries: usize = 0;
+    while (tries < 200) : (tries += 1) {
+        _ = try sock.send(io, &listen_addr, good[0..good_len]);
+        var i: usize = 0;
+        while (i < 1_000_000) : (i += 1) {
+            if (udp_upstream_len.load(.seq_cst) >= good_len) break;
+        }
+        if (udp_upstream_len.load(.seq_cst) >= good_len) {
+            ok = true;
+            break;
+        }
+    }
     try std.testing.expect(ok);
     try std.testing.expectEqualSlices(u8, good[0..good_len], udp_upstream_received[0..good_len]);
 }
