@@ -159,6 +159,34 @@ Counters: `give_af_packets_total`, `give_af_bytes_total`,
 `parse_error`, `malformed_datagram`, `split_invalid`),
 `give_af_connections_active`, `give_af_sessions_active`.
 
+### Scraping
+
+Point Prometheus at the endpoint, e.g. in `prometheus.yml`:
+
+```yaml
+scrape_configs:
+  - job_name: give-af
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+```
+
+### Alerting
+
+give-af itself does not evaluate alert rules — alerting is done externally.
+With Prometheus, write Alertmanager rules on the counters above, e.g.
+drop-rate spikes:
+
+```yaml
+- alert: GiveAfHighDropRate
+  expr: rate(give_af_packets_dropped_total[5m]) > 10
+  for: 5m
+  annotations:
+    summary: "give-af dropping >10 packets/s"
+```
+
+Useful queries: `rate(give_af_drops_total{reason="rule_drop"}[5m])` per drop
+reason, or `give_af_connections_active` for current load.
+
 ## Signed remote rulesets (post-quantum)
 
 Point `rules_dir` at a local directory (trusted, unsigned) **or** set
