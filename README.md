@@ -63,6 +63,28 @@ Example `config.json`:
 For UDP games (e.g. Source engine) set `"transport": "udp"` and
 `"protocol": "source"` with a Source ruleset.
 
+## Server-side gateway mode
+
+Set `"mode": "server"` to run give-af in front of a dedicated game server
+instead of on a player's machine:
+
+```json
+{
+  "listen": "0.0.0.0:25565",
+  "upstream": "127.0.0.1:25566",
+  "protocol": "minecraft",
+  "transport": "tcp",
+  "mode": "server",
+  "rules_dir": "../give-af-rules-main/rules",
+  "log_level": "info"
+}
+```
+
+In server mode, untrusted player traffic (client → server) is fully validated
+against the rulesets; server → client traffic is trusted and forwarded raw.
+Rate limits are applied per player (per connection / per UDP session). Works
+for both `tcp` and `udp` transports.
+
 Point your game at `127.0.0.1:25565`; `give-af` forwards to the upstream server.
 
 ## Rulesets (v1 format)
