@@ -41,6 +41,8 @@ pub const Rules = struct {
     protocol: []const u8 = "minecraft",
     max_frame_bytes: u32 = 2097152,
     rate_limit_packets_per_sec: u32 = 200,
+    max_split_fragments: u16 = 64,
+    max_reassembled_bytes: u32 = 65536,
     states: []const StateRule = &.{},
     field_rules: []const FieldRules = &.{},
 };

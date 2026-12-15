@@ -191,7 +191,10 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         .pkt_count = 0,
         .window_start = now,
         .flows = undefined,
-        .reassembler = .{},
+        .reassembler = .{
+            .max_count = ctx.rules[0].max_split_fragments,
+            .max_reassembled = ctx.rules[0].max_reassembled_bytes,
+        },
     };
     @memset(&ctx.sessions[idx].flows, null);
     for (ctx.plugins, 0..) |*p, i| {
