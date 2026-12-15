@@ -73,3 +73,38 @@ test "oversized frame is rejected" {
     try p.feed(&.{ 0xFF, 0xFF, 0x7F });
     try std.testing.expectError(error.FrameTooLarge, p.nextFrame(1024));
 }
+
+test "multiple frames in one chunk" {
+    var backing: [64]u8 = undefined;
+    var p = Parser.init(&backing);
+    try p.feed(&.{ 2, 1, 0xAA, 2, 2, 0xBB });
+    const f1 = (try p.nextFrame(1024)).?;
+    try std.testing.expectEqual(@as(u32, 1), f1.packet_id);
+    try std.testing.expectEqualSlices(u8, &.{0xAA}, f1.payload);
+    const f2 = (try p.nextFrame(1024)).?;
+    try std.testing.expectEqual(@as(u32, 2), f2.packet_id);
+    try std.testing.expect((try p.nextFrame(1024)) == null);
+}
+
+test "frame exactly at max size is accepted" {
+    var backing: [64]u8 = undefined;
+    var p = Parser.init(&backing);
+    try p.feed(&.{ 4, 7, 1, 2, 3 });
+    const f = (try p.nextFrame(4)).?;
+    try std.testing.expectEqual(@as(u32, 7), f.packet_id);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, f.payload);
+}
+
+test "zero-length frame is rejected" {
+    var backing: [64]u8 = undefined;
+    var p = Parser.init(&backing);
+    try p.feed(&.{0});
+    try std.testing.expectError(error.EmptyFrame, p.nextFrame(1024));
+}
+
+test "feed beyond buffer capacity is rejected" {
+    var backing: [8]u8 = undefined;
+    var p = Parser.init(&backing);
+    try p.feed(&.{ 1, 2, 3, 4, 5, 6, 7, 8 });
+    try std.testing.expectError(error.BufferFull, p.feed(&.{9}));
+}

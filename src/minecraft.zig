@@ -139,3 +139,19 @@ test "parse handshake packet" {
     try std.testing.expectEqual(@as(u16, 25565), hs.port);
     try std.testing.expectEqual(State.login, hs.next_state);
 }
+
+test "varint write/read boundary roundtrip" {
+    const values = [_]u32{ 0, 1, 127, 128, 255, 300, 2097151, 2097152, std.math.maxInt(u32) };
+    var buf: [8]u8 = undefined;
+    for (values) |v| {
+        const n = writeVarInt(&buf, v);
+        const r = try readVarInt(buf[0..n]);
+        try std.testing.expectEqual(v, r.value);
+        try std.testing.expectEqual(n, r.len);
+    }
+}
+
+test "parseHandshake rejects truncated payload" {
+    try std.testing.expectError(error.IncompleteVarInt, parseHandshake(&.{0x00, 0xFF}));
+    try std.testing.expectError(error.Truncated, parseHandshake(&.{0x00, 0x02, 0xFF, 0x03}));
+}

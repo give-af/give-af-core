@@ -236,3 +236,29 @@ test "parse states and field_rules from json" {
     try std.testing.expectEqual(FieldType.string, parsed.value.field_rules[0].fields[0].type);
     try std.testing.expectEqual(@as(?u32, 256), parsed.value.field_rules[0].fields[0].max_len);
 }
+
+test "verdict: state rules and unknown states" {
+    const r = Rules{
+        .name = "t",
+        .max_frame_bytes = 100,
+        .states = &.{
+            .{ .name = "handshake", .max_bytes = 10, .allowed_ids = &.{0} },
+        },
+    };
+    // allowed id within state byte cap
+    try std.testing.expectEqual(Verdict.pass, verdict(r, "handshake", 0, 5));
+    // id not in allowed_ids
+    try std.testing.expectEqual(Verdict.drop, verdict(r, "handshake", 1, 5));
+    // exceeds per-state max_bytes
+    try std.testing.expectEqual(Verdict.drop, verdict(r, "handshake", 0, 11));
+    // exceeds global max_frame_bytes
+    try std.testing.expectEqual(Verdict.drop, verdict(r, "handshake", 0, 101));
+    // unknown state: no state rule -> any id allowed
+    try std.testing.expectEqual(Verdict.pass, verdict(r, "play", 99, 5));
+}
+
+test "allowedId: null state rule or null list allows all" {
+    try std.testing.expect(allowedId(null, 42));
+    const sr = StateRule{ .name = "s", .max_bytes = 1, .allowed_ids = null };
+    try std.testing.expect(allowedId(sr, 42));
+}

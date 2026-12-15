@@ -52,6 +52,8 @@ pub fn parseDatagramHeader(d: []const u8) DatagramKind {
 }
 
 pub fn parseDatagram(d: []const u8) !Packet {
+    if (d.len < 5) return error.DatagramTooShort;
+    if (std.mem.readInt(u32, d[0..4], .little) == split_header) return error.SplitPacketRejected;
     return switch (parseDatagramHeader(d)) {
         .single => |p| p,
         .split => error.SplitPacketRejected,
@@ -151,8 +153,10 @@ pub const Reassembler = struct {
         sp.have |= @as(u64, 1) << bit;
 
         if (@popCount(sp.have) == sp.count) {
-            const body = sp.buf[0..sp.len];
-            // free the split slot
+            // reassembled body = packet id byte + payload; copy before freeing the slot
+            var out = try gpa.alloc(u8, 1 + sp.len);
+            out[0] = sp.id;
+            @memcpy(out[1..], sp.buf[0..sp.len]);
             for (&self.splits) |*slot| {
                 if (slot.* == sp) {
                     gpa.free(sp.buf);
@@ -161,10 +165,6 @@ pub const Reassembler = struct {
                     break;
                 }
             }
-            // reassembled body = packet id byte + payload; caller wraps it
-            var out = try gpa.alloc(u8, 1 + body.len);
-            out[0] = sp.id;
-            @memcpy(out[1..], body);
             return out;
         }
         return null;

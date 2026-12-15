@@ -118,3 +118,110 @@ pub fn verifyBundle(io: std.Io, gpa: std.mem.Allocator, dir_path: []const u8, pu
         if (!std.mem.eql(u8, &want, hex)) return error.HashMismatch;
     }
 }
+
+// --- tests ---
+
+fn testSetup() struct { threaded: std.Io.Threaded, arena: std.heap.ArenaAllocator } {
+    return .{
+        .threaded = .init_single_threaded,
+        .arena = .init(std.testing.allocator),
+    };
+}
+
+fn writeTestFile(io: std.Io, dir_path: []const u8, name: []const u8, data: []const u8) !void {
+    const dir = std.Io.Dir.cwd();
+    var d = try dir.openDir(io, dir_path, .{});
+    defer d.close(io);
+    const f = try d.createFile(io, name, .{});
+    defer f.close(io);
+    var buf: [4096]u8 = undefined;
+    var w = f.writerStreaming(io, &buf);
+    try w.interface.writeAll(data);
+    try w.interface.flush();
+}
+
+test "bundle: manifest build, sign, verify roundtrip" {
+    var t = testSetup();
+    defer t.threaded.deinit();
+    defer t.arena.deinit();
+    const io = t.threaded.io();
+    const a = t.arena.allocator();
+    const dir = std.Io.Dir.cwd();
+    const path = ".test-remote-tmp";
+    dir.deleteTree(io, path) catch {};
+    defer dir.deleteTree(io, path) catch {};
+    try dir.makeDir(io, path, .{});
+    try writeTestFile(io, path, "b.json", "{\"b\":1}\n");
+    try writeTestFile(io, path, "a.json", "{\"a\":2}\n");
+
+    const manifest = try buildManifest(io, a, path);
+    // sorted, excludes MANIFEST files
+    try std.testing.expect(std.mem.indexOf(u8, manifest, "a.json") != null);
+    const ia = std.mem.indexOf(u8, manifest, "a.json").?;
+    const ib = std.mem.indexOf(u8, manifest, "b.json").?;
+    try std.testing.expect(ia < ib);
+    try std.testing.expect(std.mem.indexOf(u8, manifest, "MANIFEST") == null);
+
+    const kp = try pqc.generateKeyPair(io);
+    try signBundle(io, a, path, kp);
+    const pk_hex = try pqc.hexEncode(a, std.mem.asBytes(&kp.public_key));
+    try verifyBundle(io, std.testing.allocator, path, pk_hex);
+}
+
+test "bundle: tampered file is rejected (HashMismatch)" {
+    var t = testSetup();
+    defer t.threaded.deinit();
+    defer t.arena.deinit();
+    const io = t.threaded.io();
+    const a = t.arena.allocator();
+    const dir = std.Io.Dir.cwd();
+    const path = ".test-remote-tmp2";
+    dir.deleteTree(io, path) catch {};
+    defer dir.deleteTree(io, path) catch {};
+    try dir.makeDir(io, path, .{});
+    try writeTestFile(io, path, "rules.json", "original\n");
+    const kp = try pqc.generateKeyPair(io);
+    try signBundle(io, a, path, kp);
+    const pk_hex = try pqc.hexEncode(a, std.mem.asBytes(&kp.public_key));
+    // tamper after signing
+    try writeTestFile(io, path, "rules.json", "tampered\n");
+    try std.testing.expectError(error.HashMismatch, verifyBundle(io, std.testing.allocator, path, pk_hex));
+}
+
+test "bundle: tampered manifest fails signature check" {
+    var t = testSetup();
+    defer t.threaded.deinit();
+    defer t.arena.deinit();
+    const io = t.threaded.io();
+    const a = t.arena.allocator();
+    const dir = std.Io.Dir.cwd();
+    const path = ".test-remote-tmp3";
+    dir.deleteTree(io, path) catch {};
+    defer dir.deleteTree(io, path) catch {};
+    try dir.makeDir(io, path, .{});
+    try writeTestFile(io, path, "rules.json", "original\n");
+    const kp = try pqc.generateKeyPair(io);
+    try signBundle(io, a, path, kp);
+    const pk_hex = try pqc.hexEncode(a, std.mem.asBytes(&kp.public_key));
+    try writeTestFile(io, path, manifest_name, "0000  rules.json\n");
+    try std.testing.expectError(error.SignatureVerificationError, verifyBundle(io, std.testing.allocator, path, pk_hex));
+}
+
+test "bundle: wrong pinned key is rejected" {
+    var t = testSetup();
+    defer t.threaded.deinit();
+    defer t.arena.deinit();
+    const io = t.threaded.io();
+    const a = t.arena.allocator();
+    const dir = std.Io.Dir.cwd();
+    const path = ".test-remote-tmp4";
+    dir.deleteTree(io, path) catch {};
+    defer dir.deleteTree(io, path) catch {};
+    try dir.makeDir(io, path, .{});
+    try writeTestFile(io, path, "rules.json", "original\n");
+    const kp = try pqc.generateKeyPair(io);
+    try signBundle(io, a, path, kp);
+    const other = try pqc.generateKeyPair(io);
+    const other_hex = try pqc.hexEncode(a, std.mem.asBytes(&other.public_key));
+    try std.testing.expectError(error.SignatureVerificationError, verifyBundle(io, std.testing.allocator, path, other_hex));
+}
