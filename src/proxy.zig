@@ -28,8 +28,8 @@ const ConnCtx = struct {
 /// spinlock so the window reset + counter increment are atomic across the
 /// c2s and s2c pump threads.
 fn rateLimitTick(ctx: *ConnCtx, now: i64, limit: u32) bool {
-    while (ctx.rl_lock.xchg(1, .seq_cst) != 0) {}
-    defer ctx.rl_lock.store(0, .seq_cst);
+    while (ctx.rl_lock.cmpxchgWeak(0, 1, .seq_cst, .seq_cst) != null) {}
+    defer _ = ctx.rl_lock.cmpxchgStrong(1, 0, .seq_cst, .seq_cst);
     if (now != ctx.window_start.load(.seq_cst)) {
         ctx.window_start.store(now, .seq_cst);
         ctx.pkt_count.store(0, .seq_cst);
