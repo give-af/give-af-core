@@ -225,9 +225,9 @@ test "fieldRulesFor matches state and packet id" {
     const r = Rules{ .name = "t", .field_rules = &.{
         .{ .state = "play", .packet_id = 0x05, .fields = &.{} },
     } };
-    try std.testing.expect(rules_mod.fieldRulesFor(r, .play, 0x05) != null);
-    try std.testing.expect(rules_mod.fieldRulesFor(r, .play, 0x06) == null);
-    try std.testing.expect(rules_mod.fieldRulesFor(r, .login, 0x05) == null);
+    try std.testing.expect(fieldRulesFor(r, .play, 0x05) != null);
+    try std.testing.expect(fieldRulesFor(r, .play, 0x06) == null);
+    try std.testing.expect(fieldRulesFor(r, .login, 0x05) == null);
 }
 
 test "parse rules from json with defaults" {
