@@ -10,9 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Zig 0.17.1 (PyPI ziglang package bundles the binary)
-        run: pip install ziglang==0.17.1
+      - uses: https://codeberg.org/mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
       - name: Run unit tests
-        run: python -m ziglang build test
+        run: zig build test
       - name: Build
-        run: python -m ziglang build
+        run: zig build
