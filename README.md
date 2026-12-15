@@ -147,7 +147,9 @@ address fails at startup with `FamilyMismatch`.
 ## Metrics (optional, off by default)
 
 Set `metrics_addr` to expose Prometheus-format counters on an HTTP
-`/metrics` endpoint (disabled when unset):
+`/metrics` endpoint (disabled when unset). The endpoint has **no
+authentication** — bind it to loopback (e.g. `127.0.0.1:9100` or
+`[::1]:9100`); do not expose it on a public interface:
 
 ```json
 "metrics_addr": "127.0.0.1:9100"
@@ -186,6 +188,13 @@ drop-rate spikes:
 
 Useful queries: `rate(give_af_drops_total{reason="rule_drop"}[5m])` per drop
 reason, or `give_af_connections_active` for current load.
+
+## Rule libraries (native plugins)
+
+Compiled rule libraries (`libs/*.so` inside a bundle, or paths listed in
+`plugins`) are **native code** — loading one executes arbitrary code with the
+proxy's privileges. Only load libraries from sources you trust: a
+signature-verified `rules_source` bundle, or local paths you control.
 
 ## Signed remote rulesets (post-quantum)
 

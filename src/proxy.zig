@@ -21,7 +21,23 @@ const ConnCtx = struct {
     state: std.atomic.Value(u32),
     pkt_count: std.atomic.Value(u32),
     window_start: std.atomic.Value(i64),
+    rl_lock: std.atomic.Value(u8),
 };
+
+/// Returns true if the packet is within the rate limit. Serialized with a
+/// spinlock so the window reset + counter increment are atomic across the
+/// c2s and s2c pump threads.
+fn rateLimitTick(ctx: *ConnCtx, now: i64, limit: u32) bool {
+    while (ctx.rl_lock.cmpxchgWeak(0, 1, .seq_cst, .seq_cst) != null) {}
+    defer _ = ctx.rl_lock.cmpxchgStrong(1, 0, .seq_cst, .seq_cst);
+    if (now != ctx.window_start.load(.seq_cst)) {
+        ctx.window_start.store(now, .seq_cst);
+        ctx.pkt_count.store(0, .seq_cst);
+    }
+    const count = ctx.pkt_count.load(.seq_cst) + 1;
+    ctx.pkt_count.store(count, .seq_cst);
+    return count <= limit;
+}
 
 pub fn run(
     allocator: std.mem.Allocator,
@@ -74,6 +90,7 @@ fn handleConnection(
         .state = std.atomic.Value(u32).init(@as(u32, @intFromEnum(minecraft.State.handshake))),
         .pkt_count = std.atomic.Value(u32).init(0),
         .window_start = std.atomic.Value(i64).init(std.Io.Clock.real.now(io).toSeconds()),
+        .rl_lock = std.atomic.Value(u8).init(0),
     };
     @memset(&ctx.flows, null);
     for (plugins, 0..) |*p, i| {
@@ -161,12 +178,7 @@ fn inspectAndForward(
         } orelse break;
 
         const now = std.Io.Clock.real.now(io).toSeconds();
-        if (now != ctx.window_start.load(.seq_cst)) {
-            ctx.window_start.store(now, .seq_cst);
-            ctx.pkt_count.store(0, .seq_cst);
-        }
-        const count = ctx.pkt_count.fetchAdd(1, .seq_cst) + 1;
-        if (count > r.rate_limit_packets_per_sec) {
+        if (!rateLimitTick(ctx, now, r.rate_limit_packets_per_sec)) {
             log.warn("rate limit exceeded ({d} pkt/s), closing connection", .{r.rate_limit_packets_per_sec});
             metrics.global.packetDropped(.rate_limit);
             return false;
