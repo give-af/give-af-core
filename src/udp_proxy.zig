@@ -4,6 +4,7 @@ const rules_mod = @import("rules.zig");
 const source = @import("source.zig");
 const plugin_mod = @import("plugin.zig");
 const log = @import("log.zig");
+const metrics = @import("metrics.zig");
 
 const net = std.Io.net;
 
@@ -92,6 +93,7 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
         .single => |p| pkt = p,
         .invalid => {
             log.warn("dropping malformed datagram from {f}", .{from});
+            metrics.global.packetDropped(.malformed_datagram);
             return;
         },
         .split => |h| {
@@ -100,6 +102,7 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
             const s2 = &ctx.sessions[si2.?];
             const done = s2.reassembler.add(ctx.alloc, h, now) catch |e| {
                 log.warn("dropping split datagram from {f}: {s}", .{ from, @errorName(e) });
+                metrics.global.packetDropped(.split_invalid);
                 return;
             };
             const body = done orelse return; // fragment stored, nothing to forward yet
@@ -115,6 +118,7 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
         log.warn("ruleset '{s}' dropped datagram id=0x{x} len={d} state={s}", .{
             r.name, pkt.id, data.len, pkt.state,
         });
+        metrics.global.packetDropped(.rule_drop);
         return;
     }
     if (rules_mod.fieldRulesFor(r, pkt.state, pkt.id)) |fr| {
@@ -122,6 +126,7 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
             log.warn("ruleset '{s}' dropped datagram id=0x{x}: invalid fields: {s}", .{
                 r.name, pkt.id, @errorName(e),
             });
+            metrics.global.packetDropped(.field_invalid);
             return;
         };
     }
@@ -137,6 +142,7 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
     s.pkt_count += 1;
     if (s.pkt_count > r.rate_limit_packets_per_sec) {
         log.warn("rate limit exceeded ({d} pkt/s) from {f}, dropping", .{ r.rate_limit_packets_per_sec, from });
+        metrics.global.packetDropped(.rate_limit);
         return;
     }
     s.last_seen = now;
@@ -146,6 +152,7 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
         const pv = p.onPacket(flow, 0, pkt.id, 0, data);
         if (pv == 1) {
             log.warn("plugin '{s}' dropped datagram id=0x{x} len={d}", .{ p.impl.name, pkt.id, data.len });
+            metrics.global.packetDropped(.plugin_drop);
             return;
         }
     }
@@ -153,6 +160,7 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
     s.upstream_sock.send(ctx.listen_io, &ctx.upstream_addr, data) catch |e| {
         log.warn("upstream send failed: {s}", .{@errorName(e)});
     };
+    metrics.global.packetPassed(data.len);
 }
 
 fn findSession(ctx: *UdpCtx, from: net.IpAddress) ?usize {
@@ -183,6 +191,7 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
     const upstream_sock = try (net.IpAddress{ .ip4 = net.Ip4Address.unspecified(0) }).bind(ctx.listen_io, .{ .mode = .dgram, .protocol = .udp });
     const idx = ctx.n_sessions;
     ctx.n_sessions += 1;
+    _ = metrics.global.sessions_active.fetchAdd(1, .seq_cst);
     ctx.sessions[idx] = .{
         .client = from,
         .upstream_sock = upstream_sock,

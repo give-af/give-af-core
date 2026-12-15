@@ -134,6 +134,21 @@ and deferred — not expressive enough for exact bounds.
 ]
 ```
 
+## Metrics (optional, off by default)
+
+Set `metrics_addr` to expose Prometheus-format counters on an HTTP
+`/metrics` endpoint (disabled when unset):
+
+```json
+"metrics_addr": "127.0.0.1:9100"
+```
+
+Counters: `give_af_packets_total`, `give_af_bytes_total`,
+`give_af_packets_dropped_total`, `give_af_drops_total{reason=...}`
+(reasons: `rule_drop`, `field_invalid`, `rate_limit`, `plugin_drop`,
+`parse_error`, `malformed_datagram`, `split_invalid`),
+`give_af_connections_active`, `give_af_sessions_active`.
+
 ## Signed remote rulesets (post-quantum)
 
 Point `rules_dir` at a local directory (trusted, unsigned) **or** set
