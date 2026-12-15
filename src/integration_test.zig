@@ -1,8 +1,8 @@
 const std = @import("std");
-const config = @import("../src/config.zig");
-const rules_mod = @import("../src/rules.zig");
-const proxy = @import("../src/proxy.zig");
-const minecraft = @import("../src/minecraft.zig");
+const config = @import("config.zig");
+const rules_mod = @import("rules.zig");
+const proxy = @import("proxy.zig");
+const minecraft = @import("minecraft.zig");
 
 const net = std.Io.net;
 
