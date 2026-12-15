@@ -91,13 +91,15 @@ fn handleConnection(
     };
     var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server, true }) catch return;
     var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client, !server_mode }) catch {
-        upstream.close(io);
+        upstream.shutdown(io, .both) catch {};
         t1.join();
+        upstream.close(io);
         return;
     };
     t1.join();
-    upstream.close(io); // unblock the s2c pump
+    upstream.shutdown(io, .both) catch {}; // unblock the s2c pump without EBADF
     t2.join();
+    upstream.close(io);
 }
 
 fn pump(
