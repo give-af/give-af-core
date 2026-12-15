@@ -43,7 +43,6 @@ pub fn run(
     rules: []const rules_mod.Rules,
     plugins: []const plugin_mod.Plugin,
 ) !void {
-    _ = allocator;
     _ = plugins;
     const lp = try parseHostPort(cfg.listen);
     const up = try parseHostPort(cfg.upstream);
