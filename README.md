@@ -134,6 +134,12 @@ and deferred — not expressive enough for exact bounds.
 ]
 ```
 
+## Addresses
+
+`listen`, `upstream`, and `metrics_addr` accept IPv4 (`"127.0.0.1:25565"`)
+and bracketed IPv6 (`"[::1]:25565"`). Bare IPv6 without brackets is rejected
+because the colons are ambiguous with the port separator.
+
 ## Metrics (optional, off by default)
 
 Set `metrics_addr` to expose Prometheus-format counters on an HTTP
