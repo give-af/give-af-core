@@ -64,6 +64,18 @@ pub fn main(init: std.process.Init) !void {
     defer {
         for (plugins[0..n_plugins]) |*p| p.deinit();
     }
+    // Rule libraries shipped inside the (verified) rules bundle:
+    const libs_dir = try std.fmt.allocPrint(arena, "{s}/libs", .{rules_base});
+    var lib_list: std.ArrayList(plugin_mod.Plugin) = .empty;
+    try plugin_mod.loadDir(io, arena, libs_dir, &lib_list);
+    for (lib_list.items) |pl| {
+        if (n_plugins >= max_plugins) return error.TooManyPlugins;
+        plugins[n_plugins] = pl;
+        log.info("loaded rule library '{s}' from bundle", .{pl.impl.name});
+        n_plugins += 1;
+    }
+    lib_list.deinit(arena);
+    // Explicitly configured local plugins:
     for (cfg.plugins) |p| {
         if (n_plugins >= max_plugins) return error.TooManyPlugins;
         plugins[n_plugins] = try plugin_mod.Plugin.load(p);

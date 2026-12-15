@@ -161,17 +161,25 @@ give-af sign give-af-rules-main --key publisher.sec.hex   # writes MANIFEST + MA
 give-af verify give-af-rules-main --pubkey <hex>          # standalone verification
 ```
 
-## Native rule plugins (optional)
+## Rule libraries (stateful rules)
 
-For complex matching or stateful tracking, rules can be native libraries using
-the stable C ABI in `include/gaf_plugin.h`. Plugins are loaded only from
-explicitly configured local paths — never fetched implicitly.
+JSON rules cover declarative checks; **stateful, cross-packet logic** (tracking
+a value in one packet and comparing it in another) lives in compiled rule
+libraries using the C ABI in `include/gaf_plugin.h`:
+
+- Libraries ship as `libs/*.so` inside a rules bundle — covered by the bundle's
+  ML-DSA-65 `MANIFEST.sig`, and loaded **only after signature + hash
+  verification**. Local `rules_dir/libs/` works too.
+- ABI: `on_flow_open`/`on_flow_close` give each flow (TCP connection / UDP
+  session) a plugin-owned context; `on_packet` returns PASS/DROP/LOG per packet.
+- Additionally, explicit local plugin paths can be listed in `plugins:`.
+- See `give-af-rules-main/libs/` for an example library.
 
 ## Roadmap
 
 - [ ] Server-side gateway mode (protect a dedicated server)
 - [ ] UDP game protocols (reliable-layer reassembly)
-- [ ] Signed remote rulesets (ed25519) + registry verification
+- [x] Signed remote rulesets (ML-DSA-65 / FIPS 204) + registry verification
 - [ ] Rule libraries: source in give-af-rules-main (libs/), built + signed there; core loads signed libs opt-in
 - [ ] More game dissectors (Source engine, …)
 - [ ] Move game-specific dissectors (e.g. `src/minecraft.zig`) out of core into a separate dissectors/plugins repo; keep the core engine game-agnostic (decided: keep in core for v1, restructure later)

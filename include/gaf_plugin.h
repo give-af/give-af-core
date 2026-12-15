@@ -21,12 +21,17 @@
 
 typedef struct gaf_plugin {
     const char *name;
-    /* state: minecraft protocol state (0=handshake,1=status,2=login,3=play)
-       packet_id: varint packet id within the frame
-       direction: GAF_DIR_*
-       data/len: full raw frame (including length prefix)
+    /* Called when a new flow (TCP connection / UDP session) starts.
+       May return a per-flow context pointer passed to on_packet/on_flow_close,
+       or NULL. Optional. */
+    void *(*on_flow_open)(struct gaf_plugin *self);
+    /* Called when a flow ends. Optional. */
+    void (*on_flow_close)(struct gaf_plugin *self, void *flow_ctx);
+    /* state: protocol state code, packet_id: packet id within the frame,
+       direction: GAF_DIR_*, data/len: full raw frame (incl. length prefix),
+       flow_ctx: value returned by on_flow_open.
        returns: GAF_PASS / GAF_DROP / GAF_LOG */
-    uint32_t (*on_packet)(struct gaf_plugin *self, uint32_t state, uint32_t packet_id,
+    uint32_t (*on_packet)(struct gaf_plugin *self, void *flow_ctx, uint32_t state, uint32_t packet_id,
                           uint8_t direction, const uint8_t *data, size_t len);
 } gaf_plugin;
 

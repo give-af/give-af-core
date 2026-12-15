@@ -10,6 +10,8 @@ const net = std.Io.net;
 const max_sessions = 1024;
 const max_datagram = 65536;
 
+const max_plugin_flows = 16;
+
 const Session = struct {
     client: net.IpAddress,
     upstream_sock: net.Socket,
@@ -17,10 +19,12 @@ const Session = struct {
     last_seen: i64,
     pkt_count: u32,
     window_start: i64,
+    flows: [max_plugin_flows]?*anyopaque,
 };
 
 const UdpCtx = struct {
     rules: []const rules_mod.Rules,
+    plugins: []const plugin_mod.Plugin,
     listen_sock: *net.Socket,
     listen_io: std.Io,
     upstream_addr: net.IpAddress,
@@ -44,7 +48,6 @@ pub fn run(
     rules: []const rules_mod.Rules,
     plugins: []const plugin_mod.Plugin,
 ) !void {
-    _ = plugins;
     const lp = try parseHostPort(cfg.listen);
     const up = try parseHostPort(cfg.upstream);
     const listen_addr = try net.IpAddress.parseIp4(lp.host, lp.port);
@@ -61,6 +64,7 @@ pub fn run(
 
     var ctx = UdpCtx{
         .rules = rules,
+        .plugins = plugins,
         .listen_sock = @constCast(&listen_sock),
         .listen_io = io,
         .upstream_addr = upstream_addr,
@@ -115,6 +119,15 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
     }
     s.last_seen = now;
 
+    for (ctx.plugins, 0..) |*p, i| {
+        const flow = if (i < max_plugin_flows) s.flows[i] else null;
+        const pv = p.onPacket(flow, 0, pkt.id, 0, data);
+        if (pv == 1) {
+            log.warn("plugin '{s}' dropped datagram id=0x{x} len={d}", .{ p.impl.name, pkt.id, data.len });
+            return;
+        }
+    }
+
     s.upstream_sock.send(ctx.listen_io, &ctx.upstream_addr, data) catch |e| {
         log.warn("upstream send failed: {s}", .{@errorName(e)});
     };
@@ -154,7 +167,11 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         .last_seen = now,
         .pkt_count = 0,
         .window_start = now,
+        .flows = [_]?*anyopaque{null} ** max_plugin_flows,
     };
+    for (ctx.plugins, 0..) |*p, i| {
+        if (i < max_plugin_flows) ctx.sessions[idx].flows[i] = p.flowOpen();
+    }
     const t = try std.Thread.spawn(.{}, responsePump, .{ ctx, idx });
     ctx.sessions[idx].thread = t;
     return idx;
@@ -165,13 +182,17 @@ fn responsePump(ctx: *UdpCtx, idx: usize) void {
     defer threaded.deinit();
     const io = threaded.io();
     var buf: [max_datagram]u8 = undefined;
-    while (true) {
+    outer: while (true) {
         const msg = ctx.sessions[idx].upstream_sock.receive(io, &buf) catch break;
         if (!ctx.server_mode) {
             // client mode: validate server->client datagrams too
             const r = ctx.rules[0];
             const pkt = source.parseDatagram(msg.data[0..msg.data.len]) catch continue;
             if (rules_mod.verdict(r, pkt.state, pkt.id, @intCast(msg.data.len)) == .drop) continue;
+            for (ctx.plugins, 0..) |*p, i| {
+                const flow = if (i < max_plugin_flows) ctx.sessions[idx].flows[i] else null;
+                if (p.onPacket(flow, 0, pkt.id, 1, msg.data[0..msg.data.len]) == 1) continue :outer;
+            }
         }
         ctx.listen_sock.send(ctx.listen_io, &ctx.sessions[idx].client, msg.data[0..msg.data.len]) catch break;
     }
