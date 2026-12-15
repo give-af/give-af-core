@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    # Doc-only PRs skip CI; pushes to main (incl. merges) always run it.
     paths-ignore: ['**.md', 'docs/**']
 
 jobs:
