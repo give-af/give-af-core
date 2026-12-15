@@ -74,7 +74,6 @@ fn handleConnection(
         log.err("upstream connect failed: {s}", .{@errorName(e)});
         return;
     };
-    defer upstream.close(io);
     var ctx = ConnCtx{
         .rules = rules,
         .plugins = plugins,
