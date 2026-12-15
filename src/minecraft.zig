@@ -10,6 +10,24 @@ pub const State = enum(u8) {
 
 pub const max_varint_bytes = 5;
 
+pub fn stateName(s: State) []const u8 {
+    return switch (s) {
+        .handshake => "handshake",
+        .status => "status",
+        .login => "login",
+        .play => "play",
+        .unknown => "unknown",
+    };
+}
+
+pub fn stateFromName(name: []const u8) State {
+    if (std.mem.eql(u8, name, "handshake")) return .handshake;
+    if (std.mem.eql(u8, name, "status")) return .status;
+    if (std.mem.eql(u8, name, "login")) return .login;
+    if (std.mem.eql(u8, name, "play")) return .play;
+    return .unknown;
+}
+
 pub const VarInt = struct { value: u32, len: usize };
 
 pub fn readVarInt(buf: []const u8) !VarInt {

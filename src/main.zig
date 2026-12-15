@@ -3,6 +3,7 @@ const config = @import("config.zig");
 const rules_mod = @import("rules.zig");
 const plugin_mod = @import("plugin.zig");
 const proxy = @import("proxy.zig");
+const udp_proxy = @import("udp_proxy.zig");
 const log = @import("log.zig");
 
 const max_plugins = 16;
@@ -56,5 +57,9 @@ pub fn main(init: std.process.Init) !void {
         n_plugins += 1;
     }
 
-    try proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins]);
+    if (std.mem.eql(u8, cfg.transport, "udp")) {
+        try udp_proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins]);
+    } else {
+        try proxy.run(allocator, io, cfg, rules_list.slice(), plugins[0..n_plugins]);
+    }
 }

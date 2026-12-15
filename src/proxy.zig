@@ -142,7 +142,8 @@ fn inspectAndForward(
             return false;
         }
 
-        const v = rules_mod.verdict(r, state, frame.packet_id, @intCast(frame.raw.len));
+        const state_name = minecraft.stateName(state);
+        const v = rules_mod.verdict(r, state_name, frame.packet_id, @intCast(frame.raw.len));
         if (v == .drop) {
             log.warn("ruleset '{s}' dropped packet id=0x{x} len={d} state={s}", .{
                 r.name, frame.packet_id, frame.raw.len, @tagName(state),
@@ -150,7 +151,7 @@ fn inspectAndForward(
             return false;
         }
 
-        if (rules_mod.fieldRulesFor(r, state, frame.packet_id)) |fr| {
+        if (rules_mod.fieldRulesFor(r, state_name, frame.packet_id)) |fr| {
             rules_mod.validateFields(fr, frame.payload) catch |e| {
                 log.warn("ruleset '{s}' dropped packet id=0x{x} ({s}): invalid fields: {s}", .{
                     r.name, frame.packet_id, fr.packet_name orelse "?", @errorName(e),
