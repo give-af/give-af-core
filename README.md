@@ -95,3 +95,11 @@ explicitly configured local paths — never fetched implicitly.
 - [ ] More game dissectors (Source engine, …)
 - [ ] Move game-specific dissectors (e.g. `src/minecraft.zig`) out of core into a separate dissectors/plugins repo; keep the core engine game-agnostic (decided: keep in core for v1, restructure later)
 - [ ] Metrics/alerting hooks
+
+## Trademarks
+
+All game and product names referenced in this project are trademarks of
+their respective owners. give-af is an independent project, not affiliated
+with, endorsed by, or sponsored by any game developer or publisher. Games and
+products are referenced to state which applications are supported by a
+ruleset.
