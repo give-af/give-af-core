@@ -17,6 +17,33 @@ pub const AllowedIds = struct {
     play: ?[]const u32 = null,
 };
 
+pub const FieldType = enum {
+    varint,
+    string,
+    bytes,
+    u8,
+    u16,
+    u32,
+    i16,
+    i32,
+    i64,
+    boolean,
+};
+
+pub const FieldRule = struct {
+    type: FieldType,
+    max_len: ?u32 = null,
+    max_value: ?u64 = null,
+};
+
+pub const FieldRules = struct {
+    state: []const u8 = "play",
+    packet_id: u32,
+    packet_name: ?[]const u8 = null,
+    allow_trailing: bool = true,
+    fields: []const FieldRule,
+};
+
 pub const Rules = struct {
     name: []const u8,
     protocol: []const u8 = "minecraft",
@@ -24,6 +51,7 @@ pub const Rules = struct {
     state_limits: StateLimits = .{},
     allowed_ids: AllowedIds = .{},
     rate_limit_packets_per_sec: u32 = 200,
+    field_rules: []const FieldRules = &.{},
 };
 
 pub const RulesList = struct {
@@ -67,6 +95,64 @@ pub fn verdict(r: Rules, state: minecraft.State, id: u32, frame_len: u32) Verdic
     return .pass;
 }
 
+pub fn fieldRulesFor(r: Rules, state: minecraft.State, id: u32) ?FieldRules {
+    for (r.field_rules) |fr| {
+        if (fr.packet_id != id) continue;
+        const fr_state: minecraft.State = if (std.mem.eql(u8, fr.state, "handshake"))
+            .handshake
+        else if (std.mem.eql(u8, fr.state, "status"))
+            .status
+        else if (std.mem.eql(u8, fr.state, "login"))
+            .login
+        else
+            .play;
+        if (fr_state == state) return fr;
+    }
+    return null;
+}
+
+pub fn validateFields(fr: FieldRules, payload: []const u8) !void {
+    var off: usize = 0;
+    for (fr.fields) |f| {
+        switch (f.type) {
+            .u8, .boolean => {
+                if (off + 1 > payload.len) return error.TruncatedField;
+                off += 1;
+            },
+            .u16, .i16 => {
+                if (off + 2 > payload.len) return error.TruncatedField;
+                off += 2;
+            },
+            .u32, .i32 => {
+                if (off + 4 > payload.len) return error.TruncatedField;
+                off += 4;
+            },
+            .i64 => {
+                if (off + 8 > payload.len) return error.TruncatedField;
+                off += 8;
+            },
+            .varint => {
+                const v = try minecraft.readVarInt(payload[off..]);
+                if (f.max_value) |m| {
+                    if (v.value > m) return error.ValueTooLarge;
+                }
+                off += v.len;
+            },
+            .string, .bytes => {
+                const l = try minecraft.readVarInt(payload[off..]);
+                off += l.len;
+                if (l.value > std.math.maxInt(usize)) return error.LengthOverflow;
+                if (off + l.value > payload.len) return error.TruncatedField;
+                if (f.max_len) |m| {
+                    if (l.value > m) return error.FieldTooLong;
+                }
+                off += l.value;
+            },
+        }
+    }
+    if (!fr.allow_trailing and off != payload.len) return error.TrailingBytes;
+}
+
 pub fn loadDir(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8, out: *RulesList) !void {
     const dir = std.Io.Dir.cwd();
     var iterable = try dir.openDir(io, dir_path, .{ .iterate = true });
@@ -96,6 +182,54 @@ test "verdict drops disallowed packet id per state" {
     try std.testing.expectEqual(Verdict.pass, verdict(r, .play, 0x40, 10));
 }
 
+test "field validation: varint max_value" {
+    const fr = FieldRules{
+        .packet_id = 0x05,
+        .fields = &.{.{ .type = .varint, .max_value = 10 }},
+    };
+    var buf: [8]u8 = undefined;
+    buf[0] = 5;
+    try validateFields(fr, buf[0..1]);
+    buf[0] = 11;
+    try std.testing.expectError(error.ValueTooLarge, validateFields(fr, buf[0..1]));
+}
+
+test "field validation: string max_len and truncation" {
+    const fr = FieldRules{
+        .packet_id = 0x05,
+        .fields = &.{.{ .type = .string, .max_len = 4 }},
+    };
+    const too_long = [_]u8{ 5, 'h', 'e', 'l', 'l', 'o' };
+    try std.testing.expectError(error.FieldTooLong, validateFields(fr, &too_long));
+    const ok = [_]u8{ 4, 'h', 'e', 'l', 'l' };
+    try validateFields(fr, &ok);
+    const truncated = [_]u8{ 4, 'h', 'e' };
+    try std.testing.expectError(error.TruncatedField, validateFields(fr, &truncated));
+}
+
+test "field validation: fixed ints and trailing bytes" {
+    const fr = FieldRules{
+        .packet_id = 0x01,
+        .allow_trailing = false,
+        .fields = &.{ .{ .type = .u16 }, .{ .type = .u32 } },
+    };
+    const ok = [_]u8{ 0, 1, 0, 0, 0, 2 };
+    try validateFields(fr, &ok);
+    const trailing = [_]u8{ 0, 1, 0, 0, 0, 2, 9 };
+    try std.testing.expectError(error.TrailingBytes, validateFields(fr, &trailing));
+    const short = [_]u8{ 0, 1, 0 };
+    try std.testing.expectError(error.TruncatedField, validateFields(fr, &short));
+}
+
+test "fieldRulesFor matches state and packet id" {
+    const r = Rules{ .name = "t", .field_rules = &.{
+        .{ .state = "play", .packet_id = 0x05, .fields = &.{} },
+    } };
+    try std.testing.expect(fieldRulesFor(r, .play, 0x05) != null);
+    try std.testing.expect(fieldRulesFor(r, .play, 0x06) == null);
+    try std.testing.expect(fieldRulesFor(r, .login, 0x05) == null);
+}
+
 test "parse rules from json with defaults" {
     const json = "{\"name\":\"mc\",\"max_frame_bytes\":1000,\"rate_limit_packets_per_sec\":50}";
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -105,4 +239,16 @@ test "parse rules from json with defaults" {
     try std.testing.expectEqual(@as(u32, 1000), parsed.value.max_frame_bytes);
     try std.testing.expectEqual(@as(u32, 50), parsed.value.rate_limit_packets_per_sec);
     try std.testing.expectEqual(@as(u32, 4096), parsed.value.state_limits.status);
+}
+
+test "parse field_rules from json" {
+    const json = "{\"name\":\"mc\",\"field_rules\":[{\"state\":\"play\",\"packet_id\":5,\"packet_name\":\"chat_message\",\"fields\":[{\"type\":\"string\",\"max_len\":256}]}]}";
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const parsed = try std.json.parseFromSlice(Rules, arena.allocator(), json, .{});
+    try std.testing.expectEqual(@as(usize, 1), parsed.value.field_rules.len);
+    try std.testing.expectEqual(@as(u32, 5), parsed.value.field_rules[0].packet_id);
+    try std.testing.expectEqualStrings("chat_message", parsed.value.field_rules[0].packet_name.?);
+    try std.testing.expectEqual(FieldType.string, parsed.value.field_rules[0].fields[0].type);
+    try std.testing.expectEqual(@as(?u32, 256), parsed.value.field_rules[0].fields[0].max_len);
 }
