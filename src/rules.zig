@@ -1,6 +1,8 @@
 const std = @import("std");
 const minecraft = @import("minecraft.zig");
 
+pub const max_rulesets = 64;
+
 pub const StateLimits = struct {
     handshake: u32 = 1024,
     status: u32 = 4096,
@@ -22,6 +24,15 @@ pub const Rules = struct {
     state_limits: StateLimits = .{},
     allowed_ids: AllowedIds = .{},
     rate_limit_packets_per_sec: u32 = 200,
+};
+
+pub const RulesList = struct {
+    items: [max_rulesets]Rules,
+    len: usize = 0,
+
+    pub fn slice(self: *const RulesList) []const Rules {
+        return self.items[0..self.len];
+    }
 };
 
 pub const Verdict = enum { pass, drop };
@@ -56,16 +67,19 @@ pub fn verdict(r: Rules, state: minecraft.State, id: u32, frame_len: u32) Verdic
     return .pass;
 }
 
-pub fn loadDir(arena: std.mem.Allocator, dir_path: []const u8, out: *std.ArrayList(Rules)) !void {
-    var dir = try std.fs.cwd().openDir(dir_path, .{ .iterate = true });
-    defer dir.close();
-    var it = dir.iterate();
-    while (try it.next()) |entry| {
+pub fn loadDir(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8, out: *RulesList) !void {
+    const dir = std.Io.Dir.cwd();
+    var iterable = try dir.openDir(io, dir_path, .{ .iterate = true });
+    defer iterable.close(io);
+    var it = iterable.iterate();
+    while (try it.next(io)) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.endsWith(u8, entry.name, ".json")) continue;
-        const text = try dir.readFileAlloc(arena, entry.name, 1 << 20);
+        if (out.len >= max_rulesets) return error.TooManyRulesets;
+        const text = try iterable.readFileAlloc(io, entry.name, arena, .limited(1 << 20));
         const parsed = try std.json.parseFromSlice(Rules, arena, text, .{});
-        try out.append(arena, parsed.value);
+        out.items[out.len] = parsed.value;
+        out.len += 1;
     }
 }
 
