@@ -45,11 +45,13 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, cfg.log_level, "debug")) log.setLevel(.debug);
 
     var rules_list: rules_mod.RulesList = .{ .items = undefined };
+    var rules_base: []const u8 = cfg.rules_dir;
     if (cfg.rules_source) |src| {
         log.info("fetching signed ruleset from {s}", .{src.url});
         try remote.fetchAndVerify(io, allocator, src.url, src.pubkey, src.cache_dir);
         log.info("signature + file hashes verified (ML-DSA-65)", .{});
         try rules_mod.loadDir(io, arena, src.cache_dir, &rules_list);
+        rules_base = src.cache_dir;
     } else {
         try rules_mod.loadDir(io, arena, cfg.rules_dir, &rules_list);
     }
