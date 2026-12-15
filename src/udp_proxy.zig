@@ -140,7 +140,7 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         ctx.n_sessions -= 1;
         ctx.sessions[oldest] = ctx.sessions[ctx.n_sessions];
     }
-    const upstream_sock = try net.IpAddress{ .ip4 = net.Ip4Address.unspecified(0) }.bind(ctx.listen_io, .{ .mode = .dgram, .protocol = .udp });
+    const upstream_sock = try (net.IpAddress{ .ip4 = net.Ip4Address.unspecified(0) }).bind(ctx.listen_io, .{ .mode = .dgram, .protocol = .udp });
     const idx = ctx.n_sessions;
     ctx.n_sessions += 1;
     ctx.sessions[idx] = .{
