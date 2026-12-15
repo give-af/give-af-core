@@ -3,6 +3,13 @@ const minecraft = @import("minecraft.zig");
 
 pub const max_rulesets = 64;
 
+/// Hard caps enforced at ruleset load time. The JSON schema also carries
+/// maxima, but a ruleset is untrusted input until verified/clamped here:
+/// max_frame_bytes drives a per-connection buffer in proxy.zig and
+/// max_reassembled_bytes drives a stack buffer in udp_proxy.zig.
+pub const max_frame_bytes_cap: u32 = 16 * 1024 * 1024;
+pub const max_reassembled_bytes_cap: u32 = 65536;
+
 pub const StateRule = struct {
     name: []const u8,
     max_bytes: u32 = 2097152,
@@ -142,6 +149,8 @@ pub fn loadDir(io: std.Io, arena: std.mem.Allocator, dir_path: []const u8, out: 
         if (out.len >= max_rulesets) return error.TooManyRulesets;
         const text = try iterable.readFileAlloc(io, entry.name, arena, .limited(1 << 20));
         const parsed = try std.json.parseFromSlice(Rules, arena, text, .{});
+        if (parsed.value.max_frame_bytes > max_frame_bytes_cap) return error.MaxFrameBytesTooLarge;
+        if (parsed.value.max_reassembled_bytes > max_reassembled_bytes_cap) return error.MaxReassembledBytesTooLarge;
         out.items[out.len] = parsed.value;
         out.len += 1;
     }
@@ -261,4 +270,40 @@ test "allowedId: null state rule or null list allows all" {
     try std.testing.expect(allowedId(null, 42));
     const sr = StateRule{ .name = "s", .max_bytes = 1, .allowed_ids = null };
     try std.testing.expect(allowedId(sr, 42));
+}
+
+test "loadDir rejects rulesets exceeding safety caps" {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = std.Io.Dir.cwd();
+    const path = ".test-rules-cap";
+    dir.deleteTree(io, path) catch {};
+    defer dir.deleteTree(io, path) catch {};
+    try dir.makeDir(io, path, .{});
+    var d = try dir.openDir(io, path, .{});
+    defer d.close(io);
+    const big_frame = "{\"name\":\"x\",\"max_frame_bytes\":999999999}";
+    const f1 = try d.createFile(io, "big.json", .{});
+    defer f1.close(io);
+    var w1buf: [512]u8 = undefined;
+    var w1 = f1.writerStreaming(io, &w1buf);
+    try w1.interface.writeAll(big_frame);
+    try w1.interface.flush();
+    var out: RulesList = .{ .items = undefined };
+    try std.testing.expectError(error.MaxFrameBytesTooLarge, loadDir(io, a, path, &out));
+
+    const big_reasm = "{\"name\":\"y\",\"max_reassembled_bytes\":999999999}";
+    const f2 = try d.createFile(io, "big2.json", .{});
+    defer f2.close(io);
+    var w2buf: [512]u8 = undefined;
+    var w2 = f2.writerStreaming(io, &w2buf);
+    try w2.interface.writeAll(big_reasm);
+    try w2.interface.flush();
+    try d.deleteFile(io, "big.json") catch {};
+    var out2: RulesList = .{ .items = undefined };
+    try std.testing.expectError(error.MaxReassembledBytesTooLarge, loadDir(io, a, path, &out2));
 }

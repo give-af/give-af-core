@@ -105,17 +105,39 @@ pub fn verifyBundle(io: std.Io, gpa: std.mem.Allocator, dir_path: []const u8, pu
 
     try pqc.verify(pk, manifest, sig);
 
+    // collect manifest entries first so we can also reject unlisted files
+    var listed: std.ArrayList([]const u8) = .empty;
+    defer listed.deinit(gpa);
     var it = std.mem.splitScalar(u8, manifest, '\n');
     while (it.next()) |line| {
         if (line.len == 0) continue;
         const sp = std.mem.indexOfScalar(u8, line, ' ') orelse return error.InvalidManifest;
         const hex = line[0..sp];
         const rel = std.mem.trim(u8, line[sp + 1 ..], " ");
+        if (std.mem.indexOf(u8, rel, "..") != null) return error.InvalidManifestPath;
+        try listed.append(gpa, rel);
         const full = try std.fs.path.join(gpa, &.{ dir_path, rel });
         const data = try dir.readFileAlloc(io, full, gpa, .limited(64 << 20));
         defer gpa.free(data);
         const want = pqc.sha256Hex(data);
         if (!std.mem.eql(u8, &want, hex)) return error.HashMismatch;
+    }
+
+    // every file in the bundle must be listed in the (signed) manifest,
+    // otherwise an unsigned file (e.g. a plugin .so) could be injected
+    var actual: std.ArrayList([]const u8) = .empty;
+    defer actual.deinit(gpa);
+    try collectFiles(io, gpa, dir_path, dir_path, &actual);
+    for (actual.items) |rel| {
+        if (std.mem.endsWith(u8, rel, manifest_name) or std.mem.endsWith(u8, rel, sig_name)) continue;
+        var found = false;
+        for (listed.items) |l| {
+            if (std.mem.eql(u8, l, rel)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return error.UnlistedFile;
     }
 }
 
@@ -224,4 +246,24 @@ test "bundle: wrong pinned key is rejected" {
     const other = try pqc.generateKeyPair(io);
     const other_hex = try pqc.hexEncode(a, std.mem.asBytes(&other.public_key));
     try std.testing.expectError(error.SignatureVerificationError, verifyBundle(io, std.testing.allocator, path, other_hex));
+}
+
+test "bundle: unlisted extra file is rejected" {
+    var t = testSetup();
+    defer t.threaded.deinit();
+    defer t.arena.deinit();
+    const io = t.threaded.io();
+    const a = t.arena.allocator();
+    const dir = std.Io.Dir.cwd();
+    const path = ".test-remote-tmp5";
+    dir.deleteTree(io, path) catch {};
+    defer dir.deleteTree(io, path) catch {};
+    try dir.makeDir(io, path, .{});
+    try writeTestFile(io, path, "rules.json", "original\n");
+    const kp = try pqc.generateKeyPair(io);
+    try signBundle(io, a, path, kp);
+    const pk_hex = try pqc.hexEncode(a, std.mem.asBytes(&kp.public_key));
+    // inject an unsigned file after signing
+    try writeTestFile(io, path, "evil.so", "MZ...");
+    try std.testing.expectError(error.UnlistedFile, verifyBundle(io, std.testing.allocator, path, pk_hex));
 }
