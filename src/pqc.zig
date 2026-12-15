@@ -27,6 +27,16 @@ pub fn verify(pk: PublicKey, msg: []const u8, sig: Signature) !void {
     try Sig.verify(sig, msg, pk);
 }
 
+pub fn publicKeyFromBytes(bytes: []const u8) !PublicKey {
+    if (bytes.len != 1952) return error.InvalidPublicKey;
+    return std.mem.bytesAsValue(PublicKey, bytes).*;
+}
+
+pub fn secretKeyFromBytes(bytes: []const u8) !SecretKey {
+    if (bytes.len != 4032) return error.InvalidSecretKey;
+    return std.mem.bytesAsValue(SecretKey, bytes).*;
+}
+
 pub fn sha256Hex(msg: []const u8) [64]u8 {
     var out: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(msg, &out, .{});

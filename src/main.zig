@@ -114,8 +114,8 @@ fn readTextFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![]u8 {
 fn cmdKeygen(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !void {
     const out = optValue(args, "--out") orelse return error.MissingOut;
     const kp = try pqc.generateKeyPair(io);
-    const pub_hex = pqc.hexEncode(kp.public_key[0..]);
-    const sec_hex = pqc.hexEncode(kp.secret_key[0..]);
+    const pub_hex = pqc.hexEncode(std.mem.asBytes(&kp.public_key));
+    const sec_hex = pqc.hexEncode(std.mem.asBytes(&kp.secret_key));
     const pub_path = try std.fmt.allocPrint(arena, "{s}.pub.hex", .{out});
     const sec_path = try std.fmt.allocPrint(arena, "{s}.sec.hex", .{out});
     try writeTextFile(io, pub_path, &pub_hex);
@@ -135,10 +135,7 @@ fn cmdSign(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !void
     const sec_hex = try readTextFile(io, arena, key_path);
     const sec_bytes = try pqc.hexDecode(arena, std.mem.trim(u8, sec_hex, &std.ascii.whitespace));
     defer arena.free(sec_bytes);
-    if (sec_bytes.len != 4032) return error.InvalidSecretKey;
-    var sk_buf: [4032]u8 = undefined;
-    @memcpy(&sk_buf, sec_bytes);
-    const sk: pqc.SecretKey = &sk_buf;
+    const sk = try pqc.secretKeyFromBytes(sec_bytes);
     const kp = try pqc.keyPairFromSecretKey(sk);
     try remote.signBundle(io, arena, bundle, kp);
     std.debug.print("signed {s}: wrote {s} + {s}\n", .{ bundle, remote.manifest_name, remote.sig_name });

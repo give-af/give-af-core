@@ -81,12 +81,7 @@ pub fn fetchAndVerify(io: std.Io, gpa: std.mem.Allocator, url: []const u8, pubke
         });
         defer gpa.free(res.stdout);
         defer gpa.free(res.stderr);
-        switch (res.term) {
-            .Exited => |code| {
-                if (code != 0) return error.FetchFailed;
-            },
-            else => return error.FetchFailed,
-        }
+        if (!res.term.success()) return error.FetchFailed;
     }
     try verifyBundle(io, gpa, cache_dir, pubkey_hex);
 }
@@ -94,10 +89,7 @@ pub fn fetchAndVerify(io: std.Io, gpa: std.mem.Allocator, url: []const u8, pubke
 pub fn verifyBundle(io: std.Io, gpa: std.mem.Allocator, dir_path: []const u8, pubkey_hex: []const u8) !void {
     const pub_bytes = try pqc.hexDecode(gpa, pubkey_hex);
     defer gpa.free(pub_bytes);
-    if (pub_bytes.len != 1952) return error.InvalidPublicKey;
-    var pk_buf: [1952]u8 = undefined;
-    @memcpy(&pk_buf, pub_bytes);
-    const pk: pqc.PublicKey = &pk_buf;
+    const pk = try pqc.publicKeyFromBytes(pub_bytes);
 
     const dir = std.Io.Dir.cwd();
     const manifest = try dir.readFileAlloc(io, try std.fs.path.join(gpa, &.{ dir_path, manifest_name }), gpa, .limited(16 << 20));
@@ -105,7 +97,7 @@ pub fn verifyBundle(io: std.Io, gpa: std.mem.Allocator, dir_path: []const u8, pu
     const sig_file = try dir.readFileAlloc(io, try std.fs.path.join(gpa, &.{ dir_path, sig_name }), gpa, .limited(16 << 20));
     defer gpa.free(sig_file);
     if (sig_file.len != @sizeOf(pqc.Signature)) return error.InvalidSignatureFile;
-    const sig: pqc.Signature = @bitCast(sig_file[0..@sizeOf(pqc.Signature)].*);
+    const sig = std.mem.bytesAsValue(pqc.Signature, sig_file).*;
 
     try pqc.verify(pk, manifest, sig);
 
