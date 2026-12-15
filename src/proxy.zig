@@ -74,7 +74,6 @@ fn handleConnection(
         log.err("upstream connect failed: {s}", .{@errorName(e)});
         return;
     };
-    defer upstream.close(io);
     var ctx = ConnCtx{
         .rules = rules,
         .plugins = plugins,
@@ -92,11 +91,15 @@ fn handleConnection(
     };
     var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server, true }) catch return;
     var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client, !server_mode }) catch {
+        upstream.shutdown(io, .both) catch {};
         t1.join();
+        upstream.close(io);
         return;
     };
     t1.join();
+    upstream.shutdown(io, .both) catch {}; // unblock the s2c pump without EBADF
     t2.join();
+    upstream.close(io);
 }
 
 fn pump(

@@ -161,3 +161,7 @@ fn cmdVerify(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !vo
     try remote.verifyBundle(io, arena, bundle, pubkey);
     std.debug.print("OK: {s} verified against pinned ML-DSA-65 key\n", .{bundle});
 }
+
+test {
+    _ = @import("integration_test.zig");
+}
