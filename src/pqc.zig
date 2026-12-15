@@ -1,7 +1,7 @@
 const std = @import("std");
 
 /// Post-quantum signature scheme: ML-DSA-65 (FIPS 204, CRYSTALS-Dilithium),
-/// standardized by NIST as the primary PQC digital signature standard.
+/// NIST's primary post-quantum digital signature standard.
 pub const Sig = std.crypto.sign.mldsa.MLDSA65;
 
 pub const PublicKey = Sig.PublicKey;
@@ -9,8 +9,12 @@ pub const SecretKey = Sig.SecretKey;
 pub const Signature = Sig.Signature;
 pub const KeyPair = Sig.KeyPair;
 
-pub fn generateKeyPair() KeyPair {
-    return Sig.KeyPair.generate();
+pub fn generateKeyPair(io: std.Io) !KeyPair {
+    return Sig.KeyPair.generate(io);
+}
+
+pub fn keyPairFromSecretKey(sk: SecretKey) !KeyPair {
+    return Sig.KeyPair.fromSecretKey(sk);
 }
 
 pub fn sign(kp: KeyPair, msg: []const u8) !Signature {
@@ -39,9 +43,10 @@ pub fn hexEncode(bytes: []const u8) [bytes.len * 2]u8 {
     return out;
 }
 
-pub fn hexDecode(hex: []const u8) ![]u8 {
+pub fn hexDecode(gpa: std.mem.Allocator, hex: []const u8) ![]u8 {
     if (hex.len % 2 != 0) return error.InvalidHex;
-    const out = try std.heap.page_allocator.alloc(u8, hex.len / 2);
+    const out = try gpa.alloc(u8, hex.len / 2);
+    errdefer gpa.free(out);
     for (0..hex.len / 2) |i| {
         const hi = try hexNibble(hex[i * 2]);
         const lo = try hexNibble(hex[i * 2 + 1]);
@@ -60,14 +65,20 @@ fn hexNibble(c: u8) !u8 {
 }
 
 test "ml-dsa-65 sign/verify roundtrip" {
-    const kp = generateKeyPair();
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+    const kp = try generateKeyPair(io);
     const msg = "give-af ruleset manifest";
     const sig = try sign(kp, msg);
     try verify(kp.public_key, msg, sig);
 }
 
 test "ml-dsa-65 rejects tampered message" {
-    const kp = generateKeyPair();
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+    const kp = try generateKeyPair(io);
     const sig = try sign(kp, "original");
     try std.testing.expectError(error.SignatureVerificationError, verify(kp.public_key, "tampered", sig));
 }
@@ -76,8 +87,8 @@ test "hex roundtrip" {
     const bytes = [_]u8{ 0x00, 0xAB, 0xFF, 0x10 };
     const hex = hexEncode(&bytes);
     try std.testing.expectEqualStrings("00abff10", &hex);
-    const back = try hexDecode(&hex);
-    defer std.heap.page_allocator.free(back);
+    const back = try hexDecode(std.testing.allocator, &hex);
+    defer std.testing.allocator.free(back);
     try std.testing.expectEqualSlices(u8, &bytes, back);
-    try std.testing.expectError(error.InvalidHex, hexDecode("abc"));
+    try std.testing.expectError(error.InvalidHex, hexDecode(std.testing.allocator, "abc"));
 }

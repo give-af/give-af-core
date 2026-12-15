@@ -81,16 +81,23 @@ pub fn fetchAndVerify(io: std.Io, gpa: std.mem.Allocator, url: []const u8, pubke
         });
         defer gpa.free(res.stdout);
         defer gpa.free(res.stderr);
-        if (res.term != .Exited or res.term.Exited != 0) return error.FetchFailed;
+        switch (res.term) {
+            .Exited => |code| {
+                if (code != 0) return error.FetchFailed;
+            },
+            else => return error.FetchFailed,
+        }
     }
     try verifyBundle(io, gpa, cache_dir, pubkey_hex);
 }
 
 pub fn verifyBundle(io: std.Io, gpa: std.mem.Allocator, dir_path: []const u8, pubkey_hex: []const u8) !void {
-    const pub_bytes = try pqc.hexDecode(pubkey_hex);
+    const pub_bytes = try pqc.hexDecode(gpa, pubkey_hex);
     defer gpa.free(pub_bytes);
-    if (pub_bytes.len != @sizeOf(pqc.PublicKey)) return error.InvalidPublicKey;
-    const pk: pqc.PublicKey = @bitCast(pub_bytes[0..@sizeOf(pqc.PublicKey)].*);
+    if (pub_bytes.len != 1952) return error.InvalidPublicKey;
+    var pk_buf: [1952]u8 = undefined;
+    @memcpy(&pk_buf, pub_bytes);
+    const pk: pqc.PublicKey = &pk_buf;
 
     const dir = std.Io.Dir.cwd();
     const manifest = try dir.readFileAlloc(io, try std.fs.path.join(gpa, &.{ dir_path, manifest_name }), gpa, .limited(16 << 20));

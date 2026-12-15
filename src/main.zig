@@ -113,9 +113,9 @@ fn readTextFile(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![]u8 {
 
 fn cmdKeygen(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !void {
     const out = optValue(args, "--out") orelse return error.MissingOut;
-    const kp = pqc.generateKeyPair();
-    const pub_hex = pqc.hexEncode(&kp.public_key);
-    const sec_hex = pqc.hexEncode(&kp.secret_key);
+    const kp = try pqc.generateKeyPair(io);
+    const pub_hex = pqc.hexEncode(kp.public_key[0..]);
+    const sec_hex = pqc.hexEncode(kp.secret_key[0..]);
     const pub_path = try std.fmt.allocPrint(arena, "{s}.pub.hex", .{out});
     const sec_path = try std.fmt.allocPrint(arena, "{s}.sec.hex", .{out});
     try writeTextFile(io, pub_path, &pub_hex);
@@ -133,16 +133,14 @@ fn cmdSign(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !void
     };
     const key_path = optValue(args, "--key") orelse return error.MissingKey;
     const sec_hex = try readTextFile(io, arena, key_path);
-    const sec_bytes = try pqc.hexDecode(std.mem.trim(u8, sec_hex, &std.ascii.whitespace));
+    const sec_bytes = try pqc.hexDecode(arena, std.mem.trim(u8, sec_hex, &std.ascii.whitespace));
     defer arena.free(sec_bytes);
-    if (sec_bytes.len != @sizeOf(pqc.SecretKey)) return error.InvalidSecretKey;
-    const kp: pqc.KeyPair = .{
-        .secret_key = @bitCast(sec_bytes[0..@sizeOf(pqc.SecretKey)].*),
-        .public_key = undefined,
-    };
-    // public key is embedded in the ML-DSA secret key; derive it
-    const kp_full = pqc.Sig.KeyPair.fromSecretKey(kp.secret_key) catch return error.InvalidSecretKey;
-    try remote.signBundle(io, arena, bundle, kp_full);
+    if (sec_bytes.len != 4032) return error.InvalidSecretKey;
+    var sk_buf: [4032]u8 = undefined;
+    @memcpy(&sk_buf, sec_bytes);
+    const sk: pqc.SecretKey = &sk_buf;
+    const kp = try pqc.keyPairFromSecretKey(sk);
+    try remote.signBundle(io, arena, bundle, kp);
     std.debug.print("signed {s}: wrote {s} + {s}\n", .{ bundle, remote.manifest_name, remote.sig_name });
 }
 
