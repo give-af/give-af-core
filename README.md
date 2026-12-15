@@ -80,6 +80,24 @@ execution. See `give-af/give-af-rules-main/schema/rules.schema.json`.
 - In `handshake`/`status`/`login`, only allowlisted packet IDs pass; `play`
   allows all IDs by default but is still size- and rate-checked.
 - Connections exceeding `rate_limit_packets_per_sec` are closed.
+- `field_rules` validate the **contents** of specific packets field by field
+  (v1: play state). Each entry targets a `packet_id` and lists typed fields
+  parsed sequentially from the payload:
+  - `varint` (optional `max_value`), `string` / `bytes` (VarInt-length-prefixed,
+    optional `max_len`), fixed ints `u8`/`u16`/`u32`/`i16`/`i32`/`i64`, `boolean`
+  - a field that doesn't fit in the payload, exceeds its limit, or leaves
+    unexpected trailing bytes (`allow_trailing: false`) drops the packet.
+
+```json
+"field_rules": [
+  {
+    "state": "play",
+    "packet_id": 5,
+    "packet_name": "chat_message",
+    "fields": [{ "type": "string", "max_len": 256 }]
+  }
+]
+```
 
 ## Native rule plugins (optional)
 

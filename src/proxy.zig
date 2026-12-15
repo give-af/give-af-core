@@ -150,6 +150,15 @@ fn inspectAndForward(
             return false;
         }
 
+        if (rules_mod.fieldRulesFor(r, state, frame.packet_id)) |fr| {
+            rules_mod.validateFields(fr, frame.payload) catch |e| {
+                log.warn("ruleset '{s}' dropped packet id=0x{x} ({s}): invalid fields: {s}", .{
+                    r.name, frame.packet_id, fr.packet_name orelse "?", @errorName(e),
+                });
+                return false;
+            };
+        }
+
         if (state == .handshake and frame.packet_id == 0) {
             if (minecraft.parseHandshake(frame.payload)) |hs| {
                 ctx.state.store(@as(u32, @intFromEnum(hs.next_state)), .seq_cst);
