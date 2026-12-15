@@ -1,6 +1,29 @@
 const std = @import("std");
 const net = std.Io.net;
 
+pub const Family = enum { any, ipv4, ipv6 };
+
+pub fn parseFamily(s: []const u8) !Family {
+    if (std.mem.eql(u8, s, "any")) return .any;
+    if (std.mem.eql(u8, s, "ipv4")) return .ipv4;
+    if (std.mem.eql(u8, s, "ipv6")) return .ipv6;
+    return error.InvalidFamily;
+}
+
+pub fn checkFamily(addr: net.IpAddress, family: Family) !void {
+    switch (family) {
+        .any => {},
+        .ipv4 => if (addr != .ip4) return error.FamilyMismatch,
+        .ipv6 => if (addr != .ip6) return error.FamilyMismatch,
+    }
+}
+
+pub fn parseAddrChecked(s: []const u8, family: Family) !net.IpAddress {
+    const addr = try parseAddr(s);
+    try checkFamily(addr, family);
+    return addr;
+}
+
 /// Parses "1.2.3.4:80", "[::1]:80", "[::1]" (port 0), or "::1"-style bracketed
 /// forms into a net.IpAddress. Bare IPv6 without brackets is ambiguous with
 /// the port separator and therefore rejected.
@@ -48,4 +71,13 @@ test "parseAddr rejects bare ipv6" {
 test "parseAddr rejects garbage" {
     try std.testing.expectError(error.InvalidAddress, parseAddr("no-port-here"));
     try std.testing.expectError(error.InvalidAddress, parseAddr("999.1.1.1:80"));
+}
+
+test "parseAddrChecked enforces family" {
+    try std.testing.expectError(error.FamilyMismatch, parseAddrChecked("127.0.0.1:80", .ipv6));
+    try std.testing.expectError(error.FamilyMismatch, parseAddrChecked("[::1]:80", .ipv4));
+    _ = try parseAddrChecked("127.0.0.1:80", .ipv4);
+    _ = try parseAddrChecked("[::1]:80", .ipv6);
+    _ = try parseAddrChecked("[::1]:80", .any);
+    try std.testing.expectError(error.InvalidFamily, parseFamily("ipx"));
 }

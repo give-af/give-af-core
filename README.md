@@ -140,6 +140,10 @@ and deferred — not expressive enough for exact bounds.
 and bracketed IPv6 (`"[::1]:25565"`). Bare IPv6 without brackets is rejected
 because the colons are ambiguous with the port separator.
 
+Set `family` to restrict the address family of `listen`, `upstream`, and
+`metrics_addr` (`"any"` by default, or `"ipv4"` / `"ipv6"`). A mismatched
+address fails at startup with `FamilyMismatch`.
+
 ## Metrics (optional, off by default)
 
 Set `metrics_addr` to expose Prometheus-format counters on an HTTP

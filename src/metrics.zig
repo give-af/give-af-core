@@ -70,8 +70,8 @@ pub fn render(buf: []u8) []const u8 {
 }
 
 /// Starts a minimal HTTP server exposing /metrics (Prometheus format).
-pub fn startServer(allocator: std.mem.Allocator, io: std.Io, addr_str: []const u8) !void {
-    const addr = try netutil.parseAddr(addr_str);
+pub fn startServer(allocator: std.mem.Allocator, io: std.Io, addr_str: []const u8, family: netutil.Family) !void {
+    const addr = try netutil.parseAddrChecked(addr_str, family);
     var server = try addr.listen(io, .{ .reuse_address = true });
     const t = try std.Thread.spawn(.{}, serveLoop, .{ allocator, &server, io });
     t.detach();

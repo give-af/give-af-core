@@ -44,7 +44,7 @@ fn upstreamServer() void {
 }
 
 fn proxyThread(io: std.Io, cfg: config.Config, rl: rules_mod.RulesList) void {
-    proxy.run(std.heap.page_allocator, io, cfg, rl.slice(), &.{}) catch {};
+    proxy.run(std.heap.page_allocator, io, cfg, rl.slice(), &.{}, .any) catch {};
 }
 
 fn buildHandshakeFrame(buf: []u8) []u8 {
