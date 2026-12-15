@@ -47,7 +47,7 @@ pub const Parser = struct {
     pub fn compact(self: *Parser) void {
         if (self.consumed == 0) return;
         const remaining = self.buf[self.consumed..self.len];
-        std.mem.copyForwards(self.buf[0..remaining.len], remaining);
+        std.mem.copyForwards(u8, self.buf[0..remaining.len], remaining);
         self.len = remaining.len;
         self.consumed = 0;
     }
