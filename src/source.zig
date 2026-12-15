@@ -75,7 +75,7 @@ pub const Split = struct {
 };
 
 pub const Reassembler = struct {
-    splits: [max_splits_per_flow]?*Split = [_]?*Split{null} ** max_splits_per_flow,
+    splits: [max_splits_per_flow]?*Split = @splat(null),
     max_count: u16 = default_max_split_fragments,
     max_reassembled: usize = default_max_reassembled,
 
