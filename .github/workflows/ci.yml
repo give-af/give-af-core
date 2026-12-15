@@ -10,10 +10,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          # Fetch the branch ref instead of the event SHA: some git backends
-          # reject fetching arbitrary SHAs ("couldn't find remote ref").
-          ref: ${{ github.ref }}
       - name: Probe reachable hosts
         continue-on-error: true
         run: |
