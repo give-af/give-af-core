@@ -117,9 +117,9 @@ fn optValue(args: []const []const u8, flag: []const u8) ?[]const u8 {
     return null;
 }
 
-fn writeTextFile(io: std.Io, path: []const u8, text: []const u8) !void {
+fn writeTextFile(io: std.Io, path: []const u8, text: []const u8, mode: u32) !void {
     const dir = std.Io.Dir.cwd();
-    const file = try dir.createFile(io, path, .{});
+    const file = try dir.createFile(io, path, .{ .permissions = std.Io.File.Permissions.fromMode(mode) });
     defer file.close(io);
     var buf: [4096]u8 = undefined;
     var w = file.writerStreaming(io, &buf);
@@ -139,8 +139,8 @@ fn cmdKeygen(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !vo
     const sec_hex = try pqc.hexEncode(arena, std.mem.asBytes(&kp.secret_key));
     const pub_path = try std.fmt.allocPrint(arena, "{s}.pub.hex", .{out});
     const sec_path = try std.fmt.allocPrint(arena, "{s}.sec.hex", .{out});
-    try writeTextFile(io, pub_path, pub_hex);
-    try writeTextFile(io, sec_path, sec_hex);
+    try writeTextFile(io, pub_path, pub_hex, 0o644);
+    try writeTextFile(io, sec_path, sec_hex, 0o600);
     std.debug.print("ML-DSA-65 keypair generated\npublic key ({s}):\n{s}\nsecret key: {s} (keep private!)\n", .{
         pub_path, pub_hex, sec_path,
     });

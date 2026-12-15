@@ -18,6 +18,7 @@ const Session = struct {
     client: net.IpAddress,
     upstream_sock: net.Socket,
     thread: std.Thread,
+    generation: std.atomic.Value(u64),
     last_seen: i64,
     pkt_count: u32,
     window_start: i64,
@@ -34,6 +35,7 @@ const UdpCtx = struct {
     upstream_addr: net.IpAddress,
     sessions: []Session,
     n_sessions: usize,
+    next_generation: std.atomic.Value(u64),
     server_mode: bool,
 };
 
@@ -66,6 +68,7 @@ pub fn run(
         .upstream_addr = upstream_addr,
         .sessions = sessions,
         .n_sessions = 0,
+        .next_generation = std.atomic.Value(u64).init(0),
         .server_mode = std.mem.eql(u8, cfg.mode, "server"),
     };
 
@@ -100,6 +103,11 @@ fn handleDatagram(ctx: *UdpCtx, from: net.IpAddress, data: []const u8) !void {
             const body = done orelse return; // fragment stored, nothing to forward yet
             defer ctx.alloc.free(@constCast(body));
             var single: [65536 + 8]u8 = undefined;
+            if (body.len + 4 > single.len) {
+                log.warn("reassembled datagram too large for stack buffer ({d} bytes), dropping", .{body.len});
+                metrics.global.packetDropped(.split_invalid);
+                return;
+            }
             std.mem.writeInt(u32, single[0..4], source.single_header, .little);
             @memcpy(single[4..][0..body.len], body);
             pkt = source.parseDatagramHeader(single[0 .. 4 + body.len]).single;
@@ -175,6 +183,7 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         }
         ctx.sessions[oldest].upstream_sock.close(ctx.listen_io);
         ctx.sessions[oldest].reassembler.deinit(ctx.alloc);
+        _ = metrics.global.sessions_active.fetchSub(1, .seq_cst);
         ctx.sessions[oldest] = undefined;
         // compact: move last into slot
         ctx.n_sessions -= 1;
@@ -188,6 +197,7 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         .client = from,
         .upstream_sock = upstream_sock,
         .thread = undefined,
+        .generation = std.atomic.Value(u64).init(ctx.next_generation.fetchAdd(1, .seq_cst) + 1),
         .last_seen = now,
         .pkt_count = 0,
         .window_start = now,
@@ -201,17 +211,20 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
     for (ctx.plugins, 0..) |*p, i| {
         if (i < max_plugin_flows) ctx.sessions[idx].flows[i] = p.flowOpen();
     }
-    const t = try std.Thread.spawn(.{}, responsePump, .{ ctx, idx });
+    const gen = ctx.sessions[idx].generation.load(.seq_cst);
+    const t = try std.Thread.spawn(.{}, responsePump, .{ ctx, idx, gen });
     ctx.sessions[idx].thread = t;
     return idx;
 }
 
-fn responsePump(ctx: *UdpCtx, idx: usize) void {
+fn responsePump(ctx: *UdpCtx, idx: usize, my_gen: u64) void {
     var threaded: std.Io.Threaded = .init_single_threaded;
     defer threaded.deinit();
     const io = threaded.io();
     var buf: [max_datagram]u8 = undefined;
     outer: while (true) {
+        // slot was evicted/reused by another client -> stop touching it
+        if (ctx.sessions[idx].generation.load(.seq_cst) != my_gen) break;
         const msg = ctx.sessions[idx].upstream_sock.receive(io, &buf) catch break;
         if (!ctx.server_mode) {
             // client mode: validate server->client datagrams too
