@@ -37,3 +37,14 @@ test "config defaults and mode parsing" {
     try std.testing.expectEqualStrings("server", srv.value.mode);
     try std.testing.expectEqualStrings("udp", srv.value.transport);
 }
+
+test "config parses family and metrics_addr" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const c = try std.json.parseFromSlice(Config, arena.allocator(), "{\"family\":\"ipv6\",\"metrics_addr\":\"[::1]:9100\"}", .{});
+    try std.testing.expectEqualStrings("ipv6", c.value.family);
+    try std.testing.expectEqualStrings("[::1]:9100", c.value.metrics_addr.?);
+    const def = try std.json.parseFromSlice(Config, arena.allocator(), "{}", .{});
+    try std.testing.expectEqualStrings("any", def.value.family);
+    try std.testing.expect(def.value.metrics_addr == null);
+}

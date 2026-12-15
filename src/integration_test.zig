@@ -148,3 +148,91 @@ test "tcp proxy: forwards valid packets, drops invalid ones" {
     try std.testing.expectEqualSlices(u8, hs, got[0..hs.len]);
     try std.testing.expectEqualSlices(u8, pkt, got[hs.len..]);
 }
+
+const udp_proxy = @import("udp_proxy.zig");
+const source = @import("source.zig");
+
+const udp_listen_port: u16 = 29581;
+const udp_upstream_port: u16 = 29582;
+
+var udp_upstream_received: [8192]u8 = undefined;
+var udp_upstream_len: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+
+fn udpUpstreamServer() void {
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+    const addr = net.IpAddress.parseIp4("127.0.0.1", udp_upstream_port) catch return;
+    const sock = addr.bind(io, .{ .mode = .dgram, .protocol = .udp }) catch return;
+    defer sock.close(io);
+    var buf: [8192]u8 = undefined;
+    while (true) {
+        const msg = sock.receive(io, &buf) catch break;
+        const cur = udp_upstream_len.load(.seq_cst);
+        const n = @min(msg.data.len, udp_upstream_received.len - cur);
+        @memcpy(udp_upstream_received[cur..][0..n], msg.data[0..n]);
+        udp_upstream_len.store(cur + n, .seq_cst);
+    }
+}
+
+fn buildA2SInfo() [64]u8 {
+    var d: [64]u8 = undefined;
+    std.mem.writeInt(u32, d[0..4], source.single_header, .little);
+    d[4] = source.a2s_info;
+    const q = "Source Engine Query\x00";
+    @memcpy(d[5..][0..q.len], q);
+    return d;
+}
+
+test "udp proxy: forwards valid datagram, drops invalid one" {
+    const ut = std.Thread.spawn(.{}, udpUpstreamServer, .{}) catch return error.SkipZigTest;
+    ut.detach();
+
+    var rl: rules_mod.RulesList = .{ .items = undefined };
+    rl.items[0] = .{
+        .name = "src",
+        .protocol = "source",
+        .max_frame_bytes = 2048,
+        .states = &.{
+            .{ .name = "query", .max_bytes = 2048, .allowed_ids = &.{source.a2s_info} },
+            .{ .name = "play", .max_bytes = 2048 },
+        },
+    };
+    rl.len = 1;
+
+    const cfg = config.Config{
+        .listen = "127.0.0.1:29581",
+        .upstream = "127.0.0.1:29582",
+        .protocol = "source",
+        .transport = "udp",
+        .mode = "server",
+        .rules_dir = "unused",
+    };
+
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const io = threaded.io();
+    const pt = std.Thread.spawn(.{}, struct {
+        fn run(io2: std.Io, c: config.Config, r: rules_mod.RulesList) void {
+            udp_proxy.run(std.heap.page_allocator, io2, c, r.slice(), &.{}, .any) catch {};
+        }
+    }.run, .{ io, cfg, rl }) catch return error.SkipZigTest;
+    pt.detach();
+
+    const listen_addr = try net.IpAddress.parseIp4("127.0.0.1", udp_listen_port);
+    const sock = try (net.IpAddress{ .ip4 = net.Ip4Address.unspecified(0) }).bind(io, .{ .mode = .dgram, .protocol = .udp });
+    defer sock.close(io);
+
+    // invalid datagram (bad header) -> dropped, never reaches upstream
+    var bad: [8]u8 = @splat(0x42);
+    _ = try sock.send(io, &listen_addr, &bad);
+
+    // valid A2S_INFO datagram -> forwarded
+    const good = buildA2SInfo();
+    const good_len = 5 + "Source Engine Query\x00".len;
+    _ = try sock.send(io, &listen_addr, good[0..good_len]);
+
+    const ok = spinUntil(udp_upstream_len.load(.seq_cst) >= good_len, 100_000_000);
+    try std.testing.expect(ok);
+    try std.testing.expectEqualSlices(u8, good[0..good_len], udp_upstream_received[0..good_len]);
+}

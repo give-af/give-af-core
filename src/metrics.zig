@@ -122,3 +122,23 @@ test "render contains counters" {
     try std.testing.expect(std.mem.indexOf(u8, out, "give_af_drops_total{reason=\"rule_drop\"}") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "give_af_sessions_active") != null);
 }
+
+test "drop counters increment per reason" {
+    const r: DropReason = .rate_limit;
+    const i = @intFromEnum(r);
+    const before = global.drops_by_reason[i].load(.seq_cst);
+    const before_total = global.packets_dropped.load(.seq_cst);
+    global.packetDropped(r);
+    try std.testing.expectEqual(before + 1, global.drops_by_reason[i].load(.seq_cst));
+    try std.testing.expectEqual(before_total + 1, global.packets_dropped.load(.seq_cst));
+}
+
+test "render includes every drop reason label" {
+    var buf: [8192]u8 = undefined;
+    const out = render(&buf);
+    for (0..7) |i| {
+        const reason: DropReason = @enumFromInt(i);
+        const needle = std.fmt.comptimePrint("reason=\"{s}\"", .{reasonName(reason)});
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+    }
+}
