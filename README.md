@@ -70,6 +70,14 @@ Point your game at `127.0.0.1:25565`; `give-af` forwards to the upstream server.
 Human-readable JSON, loaded from `rules_dir`. Fully auditable — no code
 execution. See `give-af/give-af-rules-main/schema/rules.schema.json`.
 
+**Hybrid rule model (decided):** JSON rules are the default and cover
+declarative constraints (size caps, packet-ID allowlists, field type/length
+checks, rate limits). Stateful, cross-packet logic (tracking values inside
+fields and comparing them across packets) is expressed as signed compiled
+rule libraries via the C ABI (`include/gaf_plugin.h`), loaded only from
+trusted, signature-verified paths. Natural-language rules were considered
+and deferred — not expressive enough for exact bounds.
+
 ```json
 {
   "name": "minecraft-baseline",
@@ -115,6 +123,7 @@ explicitly configured local paths — never fetched implicitly.
 - [ ] Server-side gateway mode (protect a dedicated server)
 - [ ] UDP game protocols (reliable-layer reassembly)
 - [ ] Signed remote rulesets (ed25519) + registry verification
+- [ ] Rule libraries: source in give-af-rules-main (libs/), built + signed there; core loads signed libs opt-in
 - [ ] More game dissectors (Source engine, …)
 - [ ] Move game-specific dissectors (e.g. `src/minecraft.zig`) out of core into a separate dissectors/plugins repo; keep the core engine game-agnostic (decided: keep in core for v1, restructure later)
 - [ ] Metrics/alerting hooks
