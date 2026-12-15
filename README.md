@@ -31,7 +31,7 @@ game client ──► give-af (inspect + enforce) ──► game server
 ## Repositories
 
 - **`give-af/give-af-core`** (this repo) — the engine.
-- **`give-af/give-af-rules-main`** — curated rulesets + registry. Community
+- **[`give-af/give-af-rules-main`](https://github.com/give-af/give-af-rules-main)** — curated rulesets + registry. Community
   rulesets are distributed as signed bundles from any git remote/URL, so
   contributors don't need to open PRs here.
 
