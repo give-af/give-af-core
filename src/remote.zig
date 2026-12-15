@@ -37,7 +37,10 @@ fn collectFiles(io: std.Io, arena: std.mem.Allocator, root: []const u8, dir_path
     while (try it.next(io)) |entry| {
         const full = try std.fs.path.join(arena, &.{ dir_path, entry.name });
         const rel = try std.fs.path.join(arena, &.{ root, entry.name });
-        const relpath = if (std.mem.startsWith(u8, rel, root ++ "/")) rel[root.len + 1 ..] else rel;
+        const relpath = if (rel.len > root.len + 1 and std.mem.eql(u8, rel[0..root.len], root) and rel[root.len] == '/')
+            rel[root.len + 1 ..]
+        else
+            rel;
         switch (entry.kind) {
             .file => try names.append(arena, try arena.dupe(u8, relpath)), // ok: append takes allocator in unmanaged list
             .directory => try collectFiles(io, arena, root, full, names),
