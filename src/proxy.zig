@@ -5,6 +5,7 @@ const dissector = @import("dissector.zig");
 const minecraft = @import("minecraft.zig");
 const plugin_mod = @import("plugin.zig");
 const log = @import("log.zig");
+const metrics = @import("metrics.zig");
 
 const net = std.Io.net;
 
@@ -89,6 +90,7 @@ fn handleConnection(
     defer for (plugins, 0..) |*p, i| {
         if (i < max_plugin_flows) p.flowClose(ctx.flows[i]);
     };
+    _ = metrics.global.connections_active.fetchAdd(1, .seq_cst);
     var t1 = std.Thread.spawn(.{}, pump, .{ allocator, client, upstream, &ctx, .client_to_server, true }) catch return;
     var t2 = std.Thread.spawn(.{}, pump, .{ allocator, upstream, client, &ctx, .server_to_client, !server_mode }) catch {
         upstream.shutdown(io, .both) catch {};
@@ -100,6 +102,7 @@ fn handleConnection(
     upstream.shutdown(io, .both) catch {}; // unblock the s2c pump without EBADF
     t2.join();
     upstream.close(io);
+    _ = metrics.global.connections_active.fetchSub(1, .seq_cst);
 }
 
 fn pump(
@@ -161,6 +164,7 @@ fn inspectAndForward(
     while (true) {
         const frame = parser.nextFrame(r.max_frame_bytes) catch |e| {
             log.warn("closing connection, parse error: {s}", .{@errorName(e)});
+            metrics.global.packetDropped(.parse_error);
             return false;
         } orelse break;
 
@@ -172,6 +176,7 @@ fn inspectAndForward(
         const count = ctx.pkt_count.fetchAdd(1, .seq_cst) + 1;
         if (count > r.rate_limit_packets_per_sec) {
             log.warn("rate limit exceeded ({d} pkt/s), closing connection", .{r.rate_limit_packets_per_sec});
+            metrics.global.packetDropped(.rate_limit);
             return false;
         }
 
@@ -181,6 +186,7 @@ fn inspectAndForward(
             log.warn("ruleset '{s}' dropped packet id=0x{x} len={d} state={s}", .{
                 r.name, frame.packet_id, frame.raw.len, @tagName(state),
             });
+            metrics.global.packetDropped(.rule_drop);
             return false;
         }
 
@@ -189,6 +195,7 @@ fn inspectAndForward(
                 log.warn("ruleset '{s}' dropped packet id=0x{x} ({s}): invalid fields: {s}", .{
                     r.name, frame.packet_id, fr.packet_name orelse "?", @errorName(e),
                 });
+                metrics.global.packetDropped(.field_invalid);
                 return false;
             };
         }
@@ -198,6 +205,7 @@ fn inspectAndForward(
             const pv = p.onPacket(flow, @intFromEnum(state), frame.packet_id, @intFromEnum(Direction.client_to_server), frame.raw);
             if (pv == 1) {
                 log.warn("plugin '{s}' dropped packet id=0x{x} len={d}", .{ p.impl.name, frame.packet_id, frame.raw.len });
+                metrics.global.packetDropped(.plugin_drop);
                 return false;
             }
         }
@@ -211,6 +219,7 @@ fn inspectAndForward(
 
         writer.writeAll(frame.raw) catch return false;
         writer.flush() catch return false;
+        metrics.global.packetPassed(frame.raw.len);
         parser.compact();
     }
     return true;

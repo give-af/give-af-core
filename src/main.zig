@@ -6,6 +6,7 @@ const proxy = @import("proxy.zig");
 const udp_proxy = @import("udp_proxy.zig");
 const pqc = @import("pqc.zig");
 const remote = @import("remote.zig");
+const metrics = @import("metrics.zig");
 const log = @import("log.zig");
 
 const max_plugins = 16;
@@ -83,6 +84,10 @@ pub fn main(init: std.process.Init) !void {
         plugins[n_plugins] = try plugin_mod.Plugin.load(p);
         log.info("loaded plugin '{s}'", .{plugins[n_plugins].impl.name});
         n_plugins += 1;
+    }
+
+    if (cfg.metrics_addr) |maddr| {
+        try metrics.startServer(allocator, io, maddr);
     }
 
     if (std.mem.eql(u8, cfg.transport, "udp")) {
