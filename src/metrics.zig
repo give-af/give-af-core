@@ -138,7 +138,8 @@ test "render includes every drop reason label" {
     const out = render(&buf);
     for (0..7) |i| {
         const reason: DropReason = @enumFromInt(i);
-        const needle = std.fmt.comptimePrint("reason=\"{s}\"", .{reasonName(reason)});
+        var needle_buf: [64]u8 = undefined;
+        const needle = std.mem.print(&needle_buf, "reason=\"{s}\"", .{reasonName(reason)}) catch return error.NoSpaceLeft;
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
     }
 }
