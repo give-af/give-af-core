@@ -12,7 +12,7 @@ const max_datagram = 65536;
 
 const Session = struct {
     client: net.IpAddress,
-    upstream_sock: net.UdpSocket,
+    upstream_sock: net.Socket,
     thread: std.Thread,
     last_seen: i64,
     pkt_count: u32,
@@ -21,7 +21,7 @@ const Session = struct {
 
 const UdpCtx = struct {
     rules: []const rules_mod.Rules,
-    listen_sock: *net.UdpSocket,
+    listen_sock: *net.Socket,
     listen_io: std.Io,
     upstream_addr: net.IpAddress,
     sessions: []Session,
@@ -140,7 +140,7 @@ fn createSession(ctx: *UdpCtx, from: net.IpAddress, now: i64) !usize {
         ctx.n_sessions -= 1;
         ctx.sessions[oldest] = ctx.sessions[ctx.n_sessions];
     }
-    const upstream_sock = try net.IpAddress.anyUnused().bind(ctx.listen_io, .{ .mode = .dgram, .protocol = .udp });
+    const upstream_sock = try net.IpAddress.unspecified(0).bind(ctx.listen_io, .{ .mode = .dgram, .protocol = .udp });
     const idx = ctx.n_sessions;
     ctx.n_sessions += 1;
     ctx.sessions[idx] = .{
