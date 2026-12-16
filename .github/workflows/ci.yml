@@ -12,12 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # GitHub Actions cannot use actions hosted outside GitHub; use the
-      # GitHub mirror of codeberg.org/mlugg/setup-zig instead.
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-      - name: Run unit tests
-        run: zig build test
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build
-        run: zig build
+        run: cargo build
+      - name: Run tests
+        run: cargo test

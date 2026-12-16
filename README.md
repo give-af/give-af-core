@@ -21,12 +21,12 @@ game client ──► give-af (inspect + enforce) ──► game server
 
 | Module | File | Responsibility |
 |---|---|---|
-| TCP proxy | `src/proxy.zig` | accept/forward, per-connection state, rate limiting |
-| UDP proxy | `src/udp_proxy.zig` | per-client sessions, datagram validation + forwarding |
-| Protocol dissectors | `src/dissector.zig`, `src/minecraft.zig`, `src/source.zig` | Minecraft: streaming VarInt framing; Source: UDP datagram header + packet id |
-| Rule engine | `src/rules.zig` | Human-readable JSON rulesets, compiled/loaded at startup: size limits, packet-ID allowlists, rate limits |
-| Plugin host | `src/plugin.zig`, `include/gaf_plugin.h` | Optional native rules (stable C ABI) for complex stateful matching |
-| Config | `src/config.zig` | JSON runtime config |
+| TCP proxy | `src/proxy.rs` | accept/forward, per-connection state, rate limiting |
+| UDP proxy | `src/udp_proxy.rs` | per-client sessions, datagram validation + forwarding |
+| Protocol dissectors | `src/dissector.rs`, `src/minecraft.rs`, `src/source.rs` | Minecraft: streaming VarInt framing; Source: UDP datagram header + packet id |
+| Rule engine | `src/rules.rs` | Human-readable JSON rulesets, compiled/loaded at startup: size limits, packet-ID allowlists, rate limits |
+| Plugin host | `src/plugin.rs`, `include/gaf_plugin.h` | Optional native rules (stable C ABI) for complex stateful matching |
+| Config | `src/config.rs` | JSON runtime config |
 
 ## Repositories
 
@@ -37,13 +37,13 @@ game client ──► give-af (inspect + enforce) ──► game server
 
 ## Quickstart
 
-Requires Zig 0.17.1+.
+Requires a recent stable Rust toolchain (edition 2021).
 
 ```sh
-zig build test          # run unit tests
-zig build                 # build ./zig-out/bin/give-af
+cargo build test          # run unit tests
+cargo build                 # build ./target/debug/give-af
 git clone https://github.com/give-af/give-af-rules-main
-./zig-out/bin/give-af --config examples/config.json   # rules_dir points at the rules repo
+cargo run -- --config examples/config.json   # rules_dir points at the rules repo
 ```
 
 Example `config.json`:
@@ -244,7 +244,7 @@ libraries using the C ABI in `include/gaf_plugin.h`:
 - [x] Signed remote rulesets (ML-DSA-65 / FIPS 204) + registry verification
 - [ ] Rule libraries: source in give-af-rules-main (libs/), built + signed there; core loads signed libs opt-in
 - [ ] More game dissectors (Source engine, …)
-- [ ] Move game-specific dissectors (e.g. `src/minecraft.zig`) out of core into a separate dissectors/plugins repo; keep the core engine game-agnostic (decided: keep in core for v1, restructure later)
+- [ ] Move game-specific dissectors (e.g. `src/minecraft.rs`) out of core into a separate dissectors/plugins repo; keep the core engine game-agnostic (decided: keep in core for v1, restructure later)
 - [ ] Metrics/alerting hooks
 
 ## Trademarks
