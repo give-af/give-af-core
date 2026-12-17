@@ -5,7 +5,7 @@ use crate::plugin::{FlowPtr, Plugin};
 use crate::rules::{self, Rules, Verdict};
 use crate::quake3;
 use crate::raknet;
-use crate::reassemble::Reassembler;
+use crate::reassemble::{Reassembler, SplitFrag};
 use crate::source::{self, DatagramKind, SINGLE_HEADER};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -115,13 +115,9 @@ async fn parse_by_protocol(
                     if let Some(frag) = fr.fragment {
                         let body = {
                             let mut list = ctx.session_list.lock().unwrap();
-                            match list[idx].rak_reassembler.add(frag, now) {
+                            match add_fragment(&mut list[idx].rak_reassembler, frag, now, from) {
                                 Ok(b) => b,
-                                Err(e) => {
-                                    crate::log_warn!("dropping raknet split datagram from {from}: {e:?}");
-                                    metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
-                                    return Err(());
-                                }
+                                Err(()) => return Err(()),
                             }
                         };
                         if let Some(b) = body {
@@ -170,34 +166,45 @@ async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64
             Err(())
         }
         DatagramKind::Split(h) => {
+            // Fragments are always forwarded immediately (transparent proxy);
+            // the reassembled body is only a side-channel rule check.
+            let (id, state) = (h.id, if h.id == source::A2S_INFO { "query" } else { "play" });
+            let mut out = vec![ParsedPkt { state, id: id as u32, payload: data.to_vec() }];
             let idx = find_or_create_session(ctx, from, now).await;
             let body = {
                 let mut list = ctx.session_list.lock().unwrap();
-                let s = &mut list[idx];
-                match s.source_reassembler.add(h, now) {
+                match add_fragment(&mut list[idx].source_reassembler, h, now, from) {
                     Ok(b) => b,
-                    Err(e) => {
-                        crate::log_warn!("dropping split datagram from {from}: {e:?}");
-                        metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
-                        return Err(());
-                    }
+                    Err(()) => return Err(()),
                 }
             };
-            let body = match body {
-                Some(b) => b,
-                None => return Err(()), // fragment stored, nothing to forward yet
-            };
-            if body.len() + 4 > MAX_DATAGRAM {
-                metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
-                return Err(());
+            if let Some(b) = body {
+                if b.len() + 4 > MAX_DATAGRAM {
+                    metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
+                    return Err(());
+                }
+                let mut single = Vec::with_capacity(4 + b.len());
+                single.extend_from_slice(&SINGLE_HEADER.to_le_bytes());
+                single.extend_from_slice(&b);
+                if let DatagramKind::Single(p) = source::parse_datagram_header(&single) {
+                    out.push(ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload });
+                }
             }
-            let mut single = Vec::with_capacity(4 + body.len());
-            single.extend_from_slice(&SINGLE_HEADER.to_le_bytes());
-            single.extend_from_slice(&body);
-            match source::parse_datagram_header(&single) {
-                DatagramKind::Single(p) => Ok(vec![ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload }]),
-                _ => Err(()),
-            }
+            Ok(out)
+        }
+    }
+}
+
+/// Feeds one split fragment into the session reassembler. Returns the
+/// reassembled body when the split just completed. Err(()) = fragment invalid
+/// (already logged + counted), drop the datagram.
+fn add_fragment<F: SplitFrag>(r: &mut Reassembler<F>, frag: F, now: i64, from: SocketAddr) -> Result<Option<Vec<u8>>, ()> {
+    match r.add(frag, now) {
+        Ok(b) => Ok(b),
+        Err(e) => {
+            crate::log_warn!("dropping split datagram from {from}: {e:?}");
+            metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
+            Err(())
         }
     }
 }
