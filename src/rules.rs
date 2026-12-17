@@ -6,7 +6,10 @@ pub const MAX_RULESETS: usize = 64;
 /// Hard caps enforced at load time (mirrored in the JSON schema):
 /// max_frame_bytes drives a per-connection buffer in the TCP proxy and
 /// max_reassembled_bytes bounds the reassembled datagram size.
-pub const MAX_FRAME_BYTES_CAP: u32 = 16 * 1024 * 1024;
+/// Hard cap on a ruleset's max_frame_bytes. Bounds the per-connection parser
+/// buffer in the TCP proxy (one frame + header); 4 MiB matches the largest
+/// shipped baseline, so worst-case proxy memory per connection is ~4 MiB.
+pub const MAX_FRAME_BYTES_CAP: u32 = 4 * 1024 * 1024;
 pub const MAX_REASSEMBLED_BYTES_CAP: u32 = 65536;
 pub const MAX_RATE_LIMIT_CAP: u32 = 1_000_000;
 
