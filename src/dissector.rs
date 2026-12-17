@@ -1,5 +1,6 @@
 use crate::minecraft::{read_varint, VarIntError};
 use crate::factorio;
+use crate::frostbite;
 use crate::stardew;
 use crate::terraria;
 
@@ -9,6 +10,7 @@ pub enum Codec {
     Terraria,
     Stardew,
     Factorio,
+    Rsp,
 }
 
 pub fn codec_for_protocol(protocol: &str) -> Option<Codec> {
@@ -17,6 +19,7 @@ pub fn codec_for_protocol(protocol: &str) -> Option<Codec> {
         "terraria" => Some(Codec::Terraria),
         "stardew" => Some(Codec::Stardew),
         "factorio" => Some(Codec::Factorio),
+        "rsp" => Some(Codec::Rsp),
         _ => None,
     }
 }
@@ -117,6 +120,19 @@ impl Parser {
                     pid,
                     avail[..total].to_vec(),
                     avail[5..total].to_vec(),
+                )
+            }
+            Codec::Rsp => {
+                let (ty, total) = match frostbite::read_rsp_frame_header(avail, max_frame) {
+                    Ok(Some(x)) => x,
+                    Ok(None) => return Ok(None),
+                    Err(frostbite::FrameError::EmptyFrame) => return Err(ParseError::EmptyFrame),
+                    Err(frostbite::FrameError::FrameTooLarge) => return Err(ParseError::FrameTooLarge),
+                };
+                (
+                    ty,
+                    avail[..total].to_vec(),
+                    avail[frostbite::RSP_HEADER_LEN..total].to_vec(),
                 )
             }
             Codec::Stardew => {
@@ -253,6 +269,28 @@ mod factorio_tests {
         p.feed(&d[5..]).unwrap();
         let f = p.next_frame(1024).unwrap().unwrap();
         assert_eq!(f.packet_id, 0x0B);
+        assert_eq!(f.payload, vec![0xAA, 0xBB]);
+        assert_eq!(f.raw, d);
+    }
+}
+
+#[cfg(test)]
+mod rsp_tests {
+    use super::*;
+
+    #[test]
+    fn rsp_frames() {
+        let mut p = Parser::new(64, Codec::Rsp);
+        let mut d = (14u32).to_le_bytes().to_vec(); // size = 12 header + 2 payload
+        d.extend_from_slice(&1u32.to_le_bytes()); // seq
+        d.extend_from_slice(&0u16.to_le_bytes()); // type: request
+        d.extend_from_slice(&[0, 0]);
+        d.extend_from_slice(&[0xAA, 0xBB]);
+        p.feed(&d[..8]).unwrap();
+        assert!(p.next_frame(1024).unwrap().is_none());
+        p.feed(&d[8..]).unwrap();
+        let f = p.next_frame(1024).unwrap().unwrap();
+        assert_eq!(f.packet_id, 0);
         assert_eq!(f.payload, vec![0xAA, 0xBB]);
         assert_eq!(f.raw, d);
     }

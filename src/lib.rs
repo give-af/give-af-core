@@ -1,6 +1,7 @@
 pub mod config;
 pub mod dissector;
 pub mod factorio;
+pub mod frostbite;
 pub mod log;
 pub mod metrics;
 pub mod minecraft;
