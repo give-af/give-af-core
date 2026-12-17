@@ -93,6 +93,9 @@ async fn parse_by_protocol(
 ) -> Result<ParsedPkt, ()> {
     match proto {
         "source" | "goldsrc" => parse_source(ctx, from, data, now).await,
+        // Frostbite in-game UDP: undocumented + encrypted handshake, so no
+        // header parsing — rules enforce size/rate caps only.
+        "frostbite" => Ok(ParsedPkt { state: "play", id: 0, payload: data.to_vec() }),
         "raknet" => match raknet::parse_datagram(data) {
             Ok(p @ (raknet::RakPacket::Offline { .. } | raknet::RakPacket::Game { .. })) => {
                 let (state, id) = raknet::rules_view(&p);

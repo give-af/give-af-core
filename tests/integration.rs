@@ -682,3 +682,154 @@ async fn raknet_udp_proxy() {
     let got = received.lock().unwrap().clone();
     assert_eq!(&got[..good_len], &good[..]);
 }
+
+#[tokio::test]
+async fn frostbite_udp_caps_only() {
+    let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = received.clone();
+        tokio::spawn(async move {
+            let sock = UdpSocket::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            let mut buf = [0u8; 8192];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, _)) => got.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "frostbite",
+        "protocol": "frostbite",
+        "max_frame_bytes": 1400,
+        "states": [{"name":"play","max_bytes":1400}]
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "frostbite".into(),
+        transport: "udp".into(),
+        mode: "server".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = udp_proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let listen_addr: SocketAddr = format!("127.0.0.1:{listen_port}").parse().unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // arbitrary payload passes (no header parsing by design)
+    let good = vec![0x11u8, 0x7a, 0x1f, 0xd2, 1, 2, 3];
+    let good_len = good.len();
+    let mut got_len = 0;
+    for _ in 0..200 {
+        sock.send_to(&good, listen_addr).await.unwrap();
+        for _ in 0..100 {
+            got_len = received.lock().unwrap().len();
+            if got_len >= good_len { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if got_len >= good_len { break; }
+    }
+    assert!(got_len >= good_len);
+    // oversized datagram (> 1400) is dropped
+    let before = received.lock().unwrap().len();
+    sock.send_to(&vec![0u8; 2000], listen_addr).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(received.lock().unwrap().len(), before, "oversized datagram should be dropped");
+}
+
+#[tokio::test]
+async fn rsp_tcp_proxy() {
+    let up_port = free_port().await;
+    let listen_port = free_port().await;
+    let upstream_received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = upstream_received.clone();
+        tokio::spawn(async move {
+            let listener = TcpListener::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            loop {
+                let (mut s, _) = match listener.accept().await { Ok(x) => x, Err(_) => break };
+                let got2 = got.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => got2.lock().unwrap().extend_from_slice(&buf[..n]),
+                        }
+                    }
+                });
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "rsp",
+        "protocol": "rsp",
+        "max_frame_bytes": 4096,
+        "states": [{"name":"play","max_bytes":4096,"allowed_ids":[0,1,2]}]
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "rsp".into(),
+        transport: "tcp".into(),
+        mode: "client".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let mut stream = None;
+    for _ in 0..200 {
+        match TcpStream::connect(format!("127.0.0.1:{listen_port}")).await {
+            Ok(s) => { stream = Some(s); break; }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    }
+    let mut stream = stream.unwrap();
+
+    fn rsp_frame(ty: u16, payload: &[u8]) -> Vec<u8> {
+        let size = (12 + payload.len()) as u32;
+        let mut d = size.to_le_bytes().to_vec();
+        d.extend_from_slice(&1u32.to_le_bytes());
+        d.extend_from_slice(&ty.to_le_bytes());
+        d.extend_from_slice(&[0, 0]);
+        d.extend_from_slice(payload);
+        d
+    }
+    let mut good = rsp_frame(0, b"admin.words");
+    good.extend_from_slice(&rsp_frame(2, b"event"));
+    stream.write_all(&good).await.unwrap();
+
+    let expected = good.len();
+    for _ in 0..500 {
+        if upstream_received.lock().unwrap().len() >= expected { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let got = upstream_received.lock().unwrap().clone();
+    assert_eq!(&got[..expected], &good[..]);
+
+    // unknown packet type (9) -> dropped, connection closed
+    let mut stream2 = None;
+    for _ in 0..200 {
+        match TcpStream::connect(format!("127.0.0.1:{listen_port}")).await {
+            Ok(s) => { stream2 = Some(s); break; }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    }
+    let mut stream2 = stream2.unwrap();
+    stream2.write_all(&rsp_frame(9, b"x")).await.unwrap();
+    let mut b = [0u8; 16];
+    let n = stream2.read(&mut b).await.unwrap();
+    assert_eq!(n, 0, "expected EOF after disallowed type");
+}
