@@ -1,8 +1,8 @@
 # give-af — Game Application Firewall (GAF)
 
-**THIS PROJECT IS UNDER DEVELOPMENT AND NOT FIT FOR PRODUCTION USE!**
+**THIS PROJECT IS IN DEVELOPMENT AND NOT FIT FOR PRODUCTION USE!**
 
-`give-af` is an open-source firewall for video game traffic. Like a WAF for HTTP,
+`give-af` is an open-source firewall for network traffic from video games. Like a WAF for HTTP,
 it sits **in the middle** of the connection and validates every packet before it
 reaches the game — malformed or oversized packets are dropped before they can
 trigger memory corruption or logic bugs in the game engine.
