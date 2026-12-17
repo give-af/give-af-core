@@ -1,16 +1,19 @@
 use crate::minecraft::{read_varint, VarIntError};
+use crate::stardew;
 use crate::terraria;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     Minecraft,
     Terraria,
+    Stardew,
 }
 
 pub fn codec_for_protocol(protocol: &str) -> Option<Codec> {
     match protocol {
         "minecraft" => Some(Codec::Minecraft),
         "terraria" => Some(Codec::Terraria),
+        "stardew" => Some(Codec::Stardew),
         _ => None,
     }
 }
@@ -100,6 +103,19 @@ impl Parser {
                     avail[4..total].to_vec(),
                 )
             }
+            Codec::Stardew => {
+                let (pid, total) = match stardew::read_frame_header(avail, max_frame) {
+                    Ok(Some(x)) => x,
+                    Ok(None) => return Ok(None),
+                    Err(stardew::FrameError::EmptyFrame) => return Err(ParseError::EmptyFrame),
+                    Err(stardew::FrameError::FrameTooLarge) => return Err(ParseError::FrameTooLarge),
+                };
+                (
+                    pid,
+                    avail[..total].to_vec(),
+                    avail[8..total].to_vec(),
+                )
+            }
         };
         self.consumed += raw.len();
         Ok(Some(Frame { packet_id, payload, raw }))
@@ -181,6 +197,26 @@ mod terraria_tests {
         p.feed(&d[3..]).unwrap();
         let f = p.next_frame(1024).unwrap().unwrap();
         assert_eq!(f.packet_id, 82);
+        assert_eq!(f.payload, vec![0xAA, 0xBB]);
+        assert_eq!(f.raw, d);
+    }
+}
+
+#[cfg(test)]
+mod stardew_tests {
+    use super::*;
+
+    #[test]
+    fn stardew_frames() {
+        let mut p = Parser::new(64, Codec::Stardew);
+        let mut d = (6u32).to_le_bytes().to_vec(); // len = id(4) + payload(2)
+        d.extend_from_slice(&8u32.to_le_bytes()); // chat
+        d.extend_from_slice(&[0xAA, 0xBB]);
+        p.feed(&d[..5]).unwrap();
+        assert!(p.next_frame(1024).unwrap().is_none());
+        p.feed(&d[5..]).unwrap();
+        let f = p.next_frame(1024).unwrap().unwrap();
+        assert_eq!(f.packet_id, 8);
         assert_eq!(f.payload, vec![0xAA, 0xBB]);
         assert_eq!(f.raw, d);
     }
