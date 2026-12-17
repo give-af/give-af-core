@@ -8,6 +8,7 @@ pub const MAX_RULESETS: usize = 64;
 /// max_reassembled_bytes bounds the reassembled datagram size.
 pub const MAX_FRAME_BYTES_CAP: u32 = 16 * 1024 * 1024;
 pub const MAX_REASSEMBLED_BYTES_CAP: u32 = 65536;
+pub const MAX_RATE_LIMIT_CAP: u32 = 1_000_000;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct StateRule {
@@ -209,6 +210,9 @@ pub fn load_dir(dir: &Path) -> Result<Vec<Rules>, String> {
         if r.max_reassembled_bytes > MAX_REASSEMBLED_BYTES_CAP {
             return Err(format!("ruleset '{}': max_reassembled_bytes exceeds cap {MAX_REASSEMBLED_BYTES_CAP}", r.name));
         }
+        if r.rate_limit_packets_per_sec > MAX_RATE_LIMIT_CAP {
+            return Err(format!("ruleset '{}': rate_limit_packets_per_sec exceeds cap {MAX_RATE_LIMIT_CAP}", r.name));
+        }
         out.push(r);
     }
     Ok(out)
@@ -266,6 +270,8 @@ mod tests {
         assert!(load_dir(&dir).unwrap_err().contains("max_frame_bytes"));
         std::fs::write(dir.join("big.json"), r#"{"name":"y","max_reassembled_bytes":999999999}"#).unwrap();
         assert!(load_dir(&dir).unwrap_err().contains("max_reassembled_bytes"));
+        std::fs::write(dir.join("big.json"), r#"{"name":"z","rate_limit_packets_per_sec":999999999}"#).unwrap();
+        assert!(load_dir(&dir).unwrap_err().contains("rate_limit_packets_per_sec"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

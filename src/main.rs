@@ -35,6 +35,13 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
     let sec_path = format!("{out}.sec.hex");
     write_text_file(Path::new(&pub_path), &pqc::public_key_hex(&kp), 0o644)?;
     write_text_file(Path::new(&sec_path), &pqc::secret_seed_hex(&kp), 0o600)?;
+    // enforce 0600 even if the file already existed with looser permissions
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(Path::new(&sec_path), std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {sec_path}: {e}"))?;
+    }
     println!("ML-DSA-65 keypair generated\npublic key ({pub_path}):\n{}\nsecret key: {sec_path} (keep private!)", pqc::public_key_hex(&kp));
     Ok(())
 }
