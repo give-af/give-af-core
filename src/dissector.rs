@@ -1,4 +1,19 @@
 use crate::minecraft::{read_varint, VarIntError};
+use crate::terraria;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Minecraft,
+    Terraria,
+}
+
+pub fn codec_for_protocol(protocol: &str) -> Option<Codec> {
+    match protocol {
+        "minecraft" => Some(Codec::Minecraft),
+        "terraria" => Some(Codec::Terraria),
+        _ => None,
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Frame {
@@ -26,11 +41,12 @@ pub struct Parser {
     buf: Vec<u8>,
     capacity: usize,
     consumed: usize,
+    codec: Codec,
 }
 
 impl Parser {
-    pub fn new(capacity: usize) -> Parser {
-        Parser { buf: Vec::new(), capacity, consumed: 0 }
+    pub fn new(capacity: usize, codec: Codec) -> Parser {
+        Parser { buf: Vec::new(), capacity, consumed: 0, codec }
     }
 
     pub fn feed(&mut self, data: &[u8]) -> Result<(), ParseError> {
@@ -47,29 +63,46 @@ impl Parser {
             return Ok(None);
         }
         let avail = &self.buf[self.consumed..];
-        let len = match read_varint(avail) {
-            Ok(v) => v,
-            Err(VarIntError::Incomplete) => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let (packet_id, raw, payload): (u32, Vec<u8>, Vec<u8>) = match self.codec {
+            Codec::Minecraft => {
+                let len = match read_varint(avail) {
+                    Ok(v) => v,
+                    Err(VarIntError::Incomplete) => return Ok(None),
+                    Err(e) => return Err(e.into()),
+                };
+                if len.value == 0 {
+                    return Err(ParseError::EmptyFrame);
+                }
+                if len.value > max_frame {
+                    return Err(ParseError::FrameTooLarge);
+                }
+                if avail.len() < len.len + len.value as usize {
+                    return Ok(None);
+                }
+                let body = &avail[len.len..len.len + len.value as usize];
+                let pid = read_varint(body)?;
+                (
+                    pid.value,
+                    avail[..len.len + len.value as usize].to_vec(),
+                    body[pid.len..].to_vec(),
+                )
+            }
+            Codec::Terraria => {
+                let (pid, total) = match terraria::read_frame_header(avail, max_frame) {
+                    Ok(Some(x)) => x,
+                    Ok(None) => return Ok(None),
+                    Err(terraria::FrameError::EmptyFrame) => return Err(ParseError::EmptyFrame),
+                    Err(terraria::FrameError::FrameTooLarge) => return Err(ParseError::FrameTooLarge),
+                };
+                (
+                    pid,
+                    avail[..total].to_vec(),
+                    avail[4..total].to_vec(),
+                )
+            }
         };
-        if len.value == 0 {
-            return Err(ParseError::EmptyFrame);
-        }
-        if len.value > max_frame {
-            return Err(ParseError::FrameTooLarge);
-        }
-        if avail.len() < len.len + len.value as usize {
-            return Ok(None);
-        }
-        let body = &avail[len.len..len.len + len.value as usize];
-        let pid = read_varint(body)?;
-        let raw = avail[..len.len + len.value as usize].to_vec();
-        self.consumed += len.len + len.value as usize;
-        Ok(Some(Frame {
-            packet_id: pid.value,
-            payload: body[pid.len..].to_vec(),
-            raw,
-        }))
+        self.consumed += raw.len();
+        Ok(Some(Frame { packet_id, payload, raw }))
     }
 
     pub fn compact(&mut self) {
@@ -87,7 +120,7 @@ mod tests {
 
     #[test]
     fn frame_split_across_chunks() {
-        let mut p = Parser::new(64);
+        let mut p = Parser::new(64, Codec::Minecraft);
         let raw = [5u8, 0x00, 1, 2, 3, 4];
         p.feed(&raw[..3]).unwrap();
         assert!(p.next_frame(1024).unwrap().is_none());
@@ -101,7 +134,7 @@ mod tests {
 
     #[test]
     fn multiple_frames_one_chunk() {
-        let mut p = Parser::new(64);
+        let mut p = Parser::new(64, Codec::Minecraft);
         p.feed(&[2, 1, 0xAA, 2, 2, 0xBB]).unwrap();
         assert_eq!(p.next_frame(1024).unwrap().unwrap().packet_id, 1);
         assert_eq!(p.next_frame(1024).unwrap().unwrap().packet_id, 2);
@@ -110,7 +143,7 @@ mod tests {
 
     #[test]
     fn exact_max_accepted() {
-        let mut p = Parser::new(64);
+        let mut p = Parser::new(64, Codec::Minecraft);
         p.feed(&[4, 7, 1, 2, 3]).unwrap();
         let f = p.next_frame(4).unwrap().unwrap();
         assert_eq!(f.packet_id, 7);
@@ -119,16 +152,36 @@ mod tests {
 
     #[test]
     fn rejects() {
-        let mut p = Parser::new(64);
+        let mut p = Parser::new(64, Codec::Minecraft);
         p.feed(&[0xFF, 0xFF, 0x7F]).unwrap();
         assert_eq!(p.next_frame(1024), Err(ParseError::FrameTooLarge));
 
-        let mut p = Parser::new(64);
+        let mut p = Parser::new(64, Codec::Minecraft);
         p.feed(&[0]).unwrap();
         assert_eq!(p.next_frame(1024), Err(ParseError::EmptyFrame));
 
-        let mut p = Parser::new(8);
+        let mut p = Parser::new(8, Codec::Minecraft);
         p.feed(&[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
         assert_eq!(p.feed(&[9]), Err(ParseError::BufferFull));
+    }
+}
+
+#[cfg(test)]
+mod terraria_tests {
+    use super::*;
+
+    #[test]
+    fn terraria_frames() {
+        let mut p = Parser::new(64, Codec::Terraria);
+        let mut d = (4u16).to_le_bytes().to_vec(); // len = id(2) + payload(2)
+        d.extend_from_slice(&82u16.to_le_bytes()); // chat
+        d.extend_from_slice(&[0xAA, 0xBB]);
+        p.feed(&d[..3]).unwrap();
+        assert!(p.next_frame(1024).unwrap().is_none());
+        p.feed(&d[3..]).unwrap();
+        let f = p.next_frame(1024).unwrap().unwrap();
+        assert_eq!(f.packet_id, 82);
+        assert_eq!(f.payload, vec![0xAA, 0xBB]);
+        assert_eq!(f.raw, d);
     }
 }

@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::dissector::{ParseError, Parser};
+use crate::dissector::{codec_for_protocol, Codec, ParseError, Parser};
 use crate::metrics::{self, DropReason};
 use crate::minecraft::{self, State};
 use crate::netutil::{self, Family};
@@ -28,6 +28,11 @@ struct RateWindow {
 
 impl ConnCtx {
     fn new(rules: Arc<Vec<Rules>>, plugins: Arc<Vec<Plugin>>, now: i64) -> ConnCtx {
+        let initial_state = if rules[0].protocol == "minecraft" {
+            State::Handshake as u32
+        } else {
+            State::Play as u32
+        };
         let mut flows = Vec::with_capacity(plugins.len().min(MAX_PLUGIN_FLOWS));
         for p in plugins.iter().take(MAX_PLUGIN_FLOWS) {
             flows.push(p.flow_open());
@@ -36,7 +41,7 @@ impl ConnCtx {
             rules,
             plugins,
             flows,
-            state: AtomicU32::new(State::Handshake as u32),
+            state: AtomicU32::new(initial_state),
             rate: Mutex::new(RateWindow { window_start: now, pkt_count: 0 }),
         }
     }
@@ -142,7 +147,8 @@ async fn pump(
         return;
     }
     let r = &ctx.rules[0];
-    let mut parser = Parser::new(r.max_frame_bytes as usize + 8);
+    let codec = codec_for_protocol(&r.protocol).unwrap_or(Codec::Minecraft);
+    let mut parser = Parser::new(r.max_frame_bytes as usize + 8, codec);
     loop {
         let n = match from.read(&mut buf).await {
             Ok(0) | Err(_) => break,
@@ -203,7 +209,7 @@ async fn pump(
             if drop {
                 return;
             }
-            if state == State::Handshake && frame.packet_id == 0 {
+            if r.protocol == "minecraft" && state == State::Handshake && frame.packet_id == 0 {
                 if let Ok(hs) = minecraft::parse_handshake(&frame.payload) {
                     ctx.state.store(hs.next_state as u32, Ordering::SeqCst);
                     crate::log_info!("handshake: protocol={} next_state={}", hs.protocol_version, hs.next_state.name());
