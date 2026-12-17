@@ -684,6 +684,92 @@ async fn raknet_udp_proxy() {
 }
 
 #[tokio::test]
+async fn raknet_udp_split_reassembly() {
+    let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = received.clone();
+        tokio::spawn(async move {
+            let sock = UdpSocket::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            let mut buf = [0u8; 8192];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, _)) => got.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "raknet",
+        "protocol": "raknet",
+        "max_frame_bytes": 1400,
+        "states": [
+            {"name":"query","max_bytes":1400,"allowed_ids":[0,1,5,6,7,8,21]},
+            {"name":"play","max_bytes":1400}
+        ],
+        "max_split_fragments": 8,
+        "max_reassembled_bytes": 1024
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "raknet".into(),
+        transport: "udp".into(),
+        mode: "server".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = udp_proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let listen_addr: SocketAddr = format!("127.0.0.1:{listen_port}").parse().unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // one fragmented frame (compound 5, size 2) split over two datagrams,
+    // sent out of order; both datagrams must be forwarded
+    let frag = |seq: u32, idx: u32, body: &[u8]| {
+        let mut d = vec![0x80u8];
+        d.extend_from_slice(&seq.to_le_bytes()[..3]);
+        d.push(3u8 << 5 | 0x10); // reliable ordered + fragmented
+        d.extend_from_slice(&((body.len() as u16) * 8).to_be_bytes());
+        d.extend_from_slice(&[0, 0, 1]); // reliable index
+        d.extend_from_slice(&[0, 0, 2]); // order index
+        d.push(0); // order channel
+        d.extend_from_slice(&2u32.to_be_bytes()); // compound size
+        d.extend_from_slice(&5u16.to_be_bytes()); // compound id
+        d.extend_from_slice(&idx.to_be_bytes()); // fragment index
+        d.extend_from_slice(body);
+        d
+    };
+    let d1 = frag(2, 1, b"world");
+    let d0 = frag(1, 0, b"hello ");
+    // invalid split: fragment index >= compound size -> datagram dropped
+    let bad = frag(3, 2, b"nope");
+
+    let want = d0.len() + d1.len();
+    let mut got_len = 0;
+    for _ in 0..200 {
+        sock.send_to(&d1, listen_addr).await.unwrap();
+        sock.send_to(&d0, listen_addr).await.unwrap();
+        sock.send_to(&bad, listen_addr).await.unwrap();
+        for _ in 0..100 {
+            got_len = received.lock().unwrap().len();
+            if got_len >= want { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if got_len >= want { break; }
+    }
+    let got = received.lock().unwrap().clone();
+    assert_eq!(got.len(), want, "expected exactly the two valid fragments forwarded, got {got_len} bytes");
+    assert!(got.windows(d0.len()).any(|w| w == d0));
+    assert!(got.windows(d1.len()).any(|w| w == d1));
+}
+
+#[tokio::test]
 async fn frostbite_udp_caps_only() {
     let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
     let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();

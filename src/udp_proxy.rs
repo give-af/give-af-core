@@ -5,7 +5,8 @@ use crate::plugin::{FlowPtr, Plugin};
 use crate::rules::{self, Rules, Verdict};
 use crate::quake3;
 use crate::raknet;
-use crate::source::{self, DatagramKind, Reassembler, SINGLE_HEADER};
+use crate::reassemble::Reassembler;
+use crate::source::{self, DatagramKind, SINGLE_HEADER};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +25,8 @@ struct Session {
     pkt_count: u32,
     window_start: i64,
     flows: Vec<Option<FlowPtr>>,
-    reassembler: Reassembler,
+    source_reassembler: Reassembler<source::SplitHeader>,
+    rak_reassembler: Reassembler<raknet::Fragment>,
 }
 
 struct UdpCtx {
@@ -81,21 +83,22 @@ struct ParsedPkt {
     payload: Vec<u8>,
 }
 
-/// Parses a datagram according to the ruleset's protocol. Source supports
-/// split reassembly (per-session); other protocols are single datagrams.
-/// Err(()) means "already logged + counted, drop".
+/// Parses a datagram according to the ruleset's protocol. Returns the packets
+/// to rule-check (a frame-set datagram yields its datagram-level view plus one
+/// entry per reassembled split). Source supports split reassembly
+/// (per-session); Err(()) means "already logged + counted, drop".
 async fn parse_by_protocol(
     proto: &str,
     ctx: &Arc<UdpCtx>,
     from: SocketAddr,
     data: &[u8],
     now: i64,
-) -> Result<ParsedPkt, ()> {
+) -> Result<Vec<ParsedPkt>, ()> {
     match proto {
         "source" | "goldsrc" => parse_source(ctx, from, data, now).await,
         // Frostbite in-game UDP: undocumented + encrypted handshake, so no
         // header parsing — rules enforce size/rate caps only.
-        "frostbite" => Ok(ParsedPkt { state: "play", id: 0, payload: data.to_vec() }),
+        "frostbite" => Ok(vec![ParsedPkt { state: "play", id: 0, payload: data.to_vec() }]),
         "raknet" => match raknet::parse_datagram(data) {
             Ok(p @ (raknet::RakPacket::Offline { .. } | raknet::RakPacket::Game { .. })) => {
                 let (state, id) = raknet::rules_view(&p);
@@ -103,7 +106,31 @@ async fn parse_by_protocol(
                     raknet::RakPacket::Offline { payload, .. } | raknet::RakPacket::Game { payload, .. } => payload.clone(),
                     _ => Vec::new(),
                 };
-                Ok(ParsedPkt { state, id, payload })
+                Ok(vec![ParsedPkt { state, id, payload }])
+            }
+            Ok(raknet::RakPacket::FrameSet { header, frames, .. }) => {
+                let mut out = vec![ParsedPkt { state: "play", id: header as u32, payload: data.to_vec() }];
+                let idx = find_or_create_session(ctx, from, now).await;
+                for fr in frames {
+                    if let Some(frag) = fr.fragment {
+                        let body = {
+                            let mut list = ctx.session_list.lock().unwrap();
+                            match list[idx].rak_reassembler.add(frag, now) {
+                                Ok(b) => b,
+                                Err(e) => {
+                                    crate::log_warn!("dropping raknet split datagram from {from}: {e:?}");
+                                    metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
+                                    return Err(());
+                                }
+                            }
+                        };
+                        if let Some(b) = body {
+                            let id = b.first().copied().unwrap_or(0) as u32;
+                            out.push(ParsedPkt { state: "play", id, payload: b });
+                        }
+                    }
+                }
+                Ok(out)
             }
             Ok(raknet::RakPacket::OfflineBadMagic { .. }) => {
                 crate::log_warn!("dropping raknet datagram with bad offline magic from {from}");
@@ -119,7 +146,7 @@ async fn parse_by_protocol(
         "quake3" => match quake3::parse_datagram(data) {
             Ok(p) => {
                 let (state, id, payload) = quake3::rules_view(&p);
-                Ok(ParsedPkt { state, id, payload: payload.to_vec() })
+                Ok(vec![ParsedPkt { state, id, payload: payload.to_vec() }])
             }
             Err(_) => {
                 crate::log_warn!("dropping malformed datagram from {from}");
@@ -134,9 +161,9 @@ async fn parse_by_protocol(
     }
 }
 
-async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64) -> Result<ParsedPkt, ()> {
+async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64) -> Result<Vec<ParsedPkt>, ()> {
     match source::parse_datagram_header(data) {
-        DatagramKind::Single(p) => Ok(ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload }),
+        DatagramKind::Single(p) => Ok(vec![ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload }]),
         DatagramKind::Invalid => {
             crate::log_warn!("dropping malformed datagram from {from}");
             metrics::GLOBAL.packet_dropped(DropReason::MalformedDatagram);
@@ -147,7 +174,7 @@ async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64
             let body = {
                 let mut list = ctx.session_list.lock().unwrap();
                 let s = &mut list[idx];
-                match s.reassembler.add(h, now) {
+                match s.source_reassembler.add(h, now) {
                     Ok(b) => b,
                     Err(e) => {
                         crate::log_warn!("dropping split datagram from {from}: {e:?}");
@@ -168,7 +195,7 @@ async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64
             single.extend_from_slice(&SINGLE_HEADER.to_le_bytes());
             single.extend_from_slice(&body);
             match source::parse_datagram_header(&single) {
-                DatagramKind::Single(p) => Ok(ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload }),
+                DatagramKind::Single(p) => Ok(vec![ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload }]),
                 _ => Err(()),
             }
         }
@@ -180,23 +207,26 @@ async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
     let now = now_secs();
 
     let proto = ctx.rules[0].protocol.clone();
-    let pkt = match parse_by_protocol(&proto, ctx, from, data, now).await {
+    let pkts = match parse_by_protocol(&proto, ctx, from, data, now).await {
         Ok(p) => p,
         Err(()) => return,
     };
 
-    if r.verdict(pkt.state, pkt.id, data.len() as u32) == Verdict::Drop {
-        crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x} len={} state={}", r.name, pkt.id, data.len(), pkt.state);
-        metrics::GLOBAL.packet_dropped(DropReason::RuleDrop);
-        return;
-    }
-    if let Some(fr) = r.field_rules_for(pkt.state, pkt.id) {
-        if let Err(e) = rules::validate_fields(fr, &pkt.payload) {
-            crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x}: invalid fields: {e:?}", r.name, pkt.id);
-            metrics::GLOBAL.packet_dropped(DropReason::FieldInvalid);
+    for pkt in &pkts {
+        if r.verdict(pkt.state, pkt.id, data.len() as u32) == Verdict::Drop {
+            crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x} len={} state={}", r.name, pkt.id, data.len(), pkt.state);
+            metrics::GLOBAL.packet_dropped(DropReason::RuleDrop);
             return;
         }
+        if let Some(fr) = r.field_rules_for(pkt.state, pkt.id) {
+            if let Err(e) = rules::validate_fields(fr, &pkt.payload) {
+                crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x}: invalid fields: {e:?}", r.name, pkt.id);
+                metrics::GLOBAL.packet_dropped(DropReason::FieldInvalid);
+                return;
+            }
+        }
     }
+    let pkt = &pkts[0];
 
     let idx = find_or_create_session(ctx, from, now).await;
     let (upstream_sock, drop_pkt) = {
@@ -288,7 +318,8 @@ async fn insert_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> usize 
         pkt_count: 0,
         window_start: now,
         flows,
-        reassembler: Reassembler::new(r.max_split_fragments, r.max_reassembled_bytes as usize),
+        source_reassembler: Reassembler::new(r.max_split_fragments as u32, r.max_reassembled_bytes as usize),
+        rak_reassembler: Reassembler::new(r.max_split_fragments as u32, r.max_reassembled_bytes as usize),
     });
     map.insert(from, idx);
     metrics::GLOBAL.sessions_active.fetch_add(1, Ordering::SeqCst);
