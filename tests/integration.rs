@@ -440,6 +440,75 @@ async fn goldsrc_udp_proxy() {
 }
 
 #[tokio::test]
+async fn source_udp_split_fragments_forwarded() {
+    let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = received.clone();
+        tokio::spawn(async move {
+            let sock = UdpSocket::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            let mut buf = [0u8; 8192];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, _)) => got.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let rules = Arc::new(vec![source_rules()]);
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "source".into(),
+        transport: "udp".into(),
+        mode: "server".into(),
+        ..Default::default()
+    };
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = udp_proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let listen_addr: SocketAddr = format!("127.0.0.1:{listen_port}").parse().unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    let frag = |id: u8, split_id: u16, count: u16, idx: u16, body: &[u8]| {
+        let mut d = source::SPLIT_HEADER.to_le_bytes().to_vec();
+        d.push(id);
+        d.extend_from_slice(&split_id.to_le_bytes());
+        d.extend_from_slice(&count.to_le_bytes());
+        d.extend_from_slice(&idx.to_le_bytes());
+        d.extend_from_slice(body);
+        d
+    };
+    // one split (id 0x2A, split 9, count 2) sent out of order: both fragments
+    // must be forwarded immediately; an invalid fragment must be dropped
+    let f1 = frag(0x2A, 9, 2, 1, b"world");
+    let f0 = frag(0x2A, 9, 2, 0, b"hello ");
+    let bad = frag(0x2A, 10, 2, 5, b"nope");
+
+    let want = f0.len() + f1.len();
+    let mut got_len = 0;
+    for _ in 0..200 {
+        sock.send_to(&f1, listen_addr).await.unwrap();
+        sock.send_to(&f0, listen_addr).await.unwrap();
+        sock.send_to(&bad, listen_addr).await.unwrap();
+        for _ in 0..100 {
+            got_len = received.lock().unwrap().len();
+            if got_len >= want { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if got_len >= want { break; }
+    }
+    let got = received.lock().unwrap().clone();
+    assert_eq!(got.len(), want, "expected exactly the two valid fragments forwarded");
+    assert!(got.windows(f0.len()).any(|w| w == f0));
+    assert!(got.windows(f1.len()).any(|w| w == f1));
+}
+
+#[tokio::test]
 async fn stardew_tcp_proxy() {
     let up_port = free_port().await;
     let listen_port = free_port().await;
