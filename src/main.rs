@@ -133,6 +133,7 @@ async fn run(config_path: &Path) -> Result<(), String> {
     for r in &rules {
         log::info(format_args!("loaded ruleset '{}' (protocol={})", r.name, r.protocol));
     }
+    let rules = select_rules(rules, &cfg.protocol);
 
     let max_plugins = 16;
     let mut plugins = plugin::load_dir(&rules_base.join("libs"));
@@ -167,4 +168,44 @@ async fn run(config_path: &Path) -> Result<(), String> {
 
 async fn metrics_start(addr: std::net::SocketAddr) -> std::io::Result<()> {
     give_af::metrics::start_server(addr).await
+}
+
+/// Only one ruleset is active per proxy instance: the one whose `protocol`
+/// matches the configured protocol, else the first (with a warning).
+fn select_rules(mut rules: Vec<rules::Rules>, protocol: &str) -> Vec<rules::Rules> {
+    let pos = rules.iter().position(|r| r.protocol == protocol);
+    match pos {
+        Some(0) => {}
+        Some(i) => {
+            log::info(format_args!("activating ruleset '{}' for protocol '{protocol}'", rules[i].name));
+            rules.swap(0, i);
+        }
+        None => {
+            log::warn(format_args!(
+                "no ruleset with protocol '{protocol}'; falling back to '{}'",
+                rules[0].name
+            ));
+        }
+    }
+    rules
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_rules_prefers_matching_protocol() {
+        let mk = |name: &str, proto: &str| rules::Rules {
+            name: name.into(),
+            protocol: proto.into(),
+            ..serde_json::from_str::<rules::Rules>(r#"{"name":"x"}"#).unwrap()
+        };
+        let rs = vec![mk("a", "minecraft"), mk("b", "raknet")];
+        let out = select_rules(rs, "raknet");
+        assert_eq!(out[0].name, "b");
+        let rs = vec![mk("a", "minecraft")];
+        let out = select_rules(rs, "quake3");
+        assert_eq!(out[0].name, "a"); // fallback keeps first
+    }
 }
