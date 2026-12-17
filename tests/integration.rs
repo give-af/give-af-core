@@ -612,3 +612,73 @@ async fn factorio_tcp_proxy() {
     let n = stream2.read(&mut b).await.unwrap();
     assert_eq!(n, 0, "expected EOF after oversized packet");
 }
+
+#[tokio::test]
+async fn raknet_udp_proxy() {
+    let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = received.clone();
+        tokio::spawn(async move {
+            let sock = UdpSocket::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            let mut buf = [0u8; 8192];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, _)) => got.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "raknet",
+        "protocol": "raknet",
+        "max_frame_bytes": 1400,
+        "states": [
+            {"name":"query","max_bytes":1400,"allowed_ids":[0,1,5,6,7,8,21]},
+            {"name":"play","max_bytes":1400}
+        ]
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "raknet".into(),
+        transport: "udp".into(),
+        mode: "server".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = udp_proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let listen_addr: SocketAddr = format!("127.0.0.1:{listen_port}").parse().unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // bad offline magic -> dropped
+    let mut bad = vec![0x01u8];
+    bad.extend_from_slice(&[0u8; 16]);
+    bad.push(0xAA);
+    sock.send_to(&bad, listen_addr).await.unwrap();
+
+    // valid unconnected ping (id 0x01 + magic) -> forwarded
+    let mut good = vec![0x01u8];
+    good.extend_from_slice(&give_af::raknet::OFFLINE_MAGIC);
+    good.extend_from_slice(&[1, 2, 3, 4]);
+    let good_len = good.len();
+    let mut got_len = 0;
+    for _ in 0..200 {
+        sock.send_to(&good, listen_addr).await.unwrap();
+        for _ in 0..100 {
+            got_len = received.lock().unwrap().len();
+            if got_len >= good_len { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if got_len >= good_len { break; }
+    }
+    assert!(got_len >= good_len, "upstream never received the valid ping");
+    let got = received.lock().unwrap().clone();
+    assert_eq!(&got[..good_len], &good[..]);
+}

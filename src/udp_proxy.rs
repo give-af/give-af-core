@@ -4,6 +4,7 @@ use crate::netutil::{self, Family};
 use crate::plugin::{FlowPtr, Plugin};
 use crate::rules::{self, Rules, Verdict};
 use crate::quake3;
+use crate::raknet;
 use crate::source::{self, DatagramKind, Reassembler, SINGLE_HEADER};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -92,6 +93,26 @@ async fn parse_by_protocol(
 ) -> Result<ParsedPkt, ()> {
     match proto {
         "source" | "goldsrc" => parse_source(ctx, from, data, now).await,
+        "raknet" => match raknet::parse_datagram(data) {
+            Ok(p @ (raknet::RakPacket::Offline { .. } | raknet::RakPacket::Game { .. })) => {
+                let (state, id) = raknet::rules_view(&p);
+                let payload = match &p {
+                    raknet::RakPacket::Offline { payload, .. } | raknet::RakPacket::Game { payload, .. } => payload.clone(),
+                    _ => Vec::new(),
+                };
+                Ok(ParsedPkt { state, id, payload })
+            }
+            Ok(raknet::RakPacket::OfflineBadMagic { .. }) => {
+                crate::log_warn!("dropping raknet datagram with bad offline magic from {from}");
+                metrics::GLOBAL.packet_dropped(DropReason::MalformedDatagram);
+                Err(())
+            }
+            Err(_) => {
+                crate::log_warn!("dropping malformed datagram from {from}");
+                metrics::GLOBAL.packet_dropped(DropReason::MalformedDatagram);
+                Err(())
+            }
+        },
         "quake3" => match quake3::parse_datagram(data) {
             Ok(p) => {
                 let (state, id, payload) = quake3::rules_view(&p);
