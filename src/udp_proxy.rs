@@ -3,6 +3,7 @@ use crate::metrics::{self, DropReason};
 use crate::netutil::{self, Family};
 use crate::plugin::{FlowPtr, Plugin};
 use crate::rules::{self, Rules, Verdict};
+use crate::quake3;
 use crate::source::{self, DatagramKind, Reassembler, SINGLE_HEADER};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -72,16 +73,50 @@ fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
-    let r = &ctx.rules[0];
-    let now = now_secs();
 
-    let pkt = match source::parse_datagram_header(data) {
-        DatagramKind::Single(p) => p,
+struct ParsedPkt {
+    state: &'static str,
+    id: u32,
+    payload: Vec<u8>,
+}
+
+/// Parses a datagram according to the ruleset's protocol. Source supports
+/// split reassembly (per-session); other protocols are single datagrams.
+/// Err(()) means "already logged + counted, drop".
+async fn parse_by_protocol(
+    proto: &str,
+    ctx: &Arc<UdpCtx>,
+    from: SocketAddr,
+    data: &[u8],
+    now: i64,
+) -> Result<ParsedPkt, ()> {
+    match proto {
+        "source" => parse_source(ctx, from, data, now).await,
+        "quake3" => match quake3::parse_datagram(data) {
+            Ok(p) => {
+                let (state, id, payload) = quake3::rules_view(&p);
+                Ok(ParsedPkt { state, id, payload: payload.to_vec() })
+            }
+            Err(_) => {
+                crate::log_warn!("dropping malformed datagram from {from}");
+                metrics::GLOBAL.packet_dropped(DropReason::MalformedDatagram);
+                Err(())
+            }
+        },
+        other => {
+            crate::log_err!("unsupported udp protocol '{other}'");
+            Err(())
+        }
+    }
+}
+
+async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64) -> Result<ParsedPkt, ()> {
+    match source::parse_datagram_header(data) {
+        DatagramKind::Single(p) => Ok(ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload }),
         DatagramKind::Invalid => {
             crate::log_warn!("dropping malformed datagram from {from}");
             metrics::GLOBAL.packet_dropped(DropReason::MalformedDatagram);
-            return;
+            Err(())
         }
         DatagramKind::Split(h) => {
             let idx = find_or_create_session(ctx, from, now).await;
@@ -93,36 +128,45 @@ async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
                     Err(e) => {
                         crate::log_warn!("dropping split datagram from {from}: {e:?}");
                         metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
-                        return;
+                        return Err(());
                     }
                 }
             };
             let body = match body {
                 Some(b) => b,
-                None => return, // fragment stored, nothing to forward yet
+                None => return Err(()), // fragment stored, nothing to forward yet
             };
-            // defensive: reassembled size is capped at ruleset load time, but
-            // never trust it blindly
             if body.len() + 4 > MAX_DATAGRAM {
                 metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
-                return;
+                return Err(());
             }
             let mut single = Vec::with_capacity(4 + body.len());
             single.extend_from_slice(&SINGLE_HEADER.to_le_bytes());
             single.extend_from_slice(&body);
             match source::parse_datagram_header(&single) {
-                DatagramKind::Single(p) => p,
-                _ => return,
+                DatagramKind::Single(p) => Ok(ParsedPkt { state: p.state, id: p.id as u32, payload: p.payload }),
+                _ => Err(()),
             }
         }
+    }
+}
+
+async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
+    let r = &ctx.rules[0];
+    let now = now_secs();
+
+    let proto = ctx.rules[0].protocol.clone();
+    let pkt = match parse_by_protocol(&proto, ctx, from, data, now).await {
+        Ok(p) => p,
+        Err(()) => return,
     };
 
-    if r.verdict(pkt.state, pkt.id as u32, data.len() as u32) == Verdict::Drop {
+    if r.verdict(pkt.state, pkt.id, data.len() as u32) == Verdict::Drop {
         crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x} len={} state={}", r.name, pkt.id, data.len(), pkt.state);
         metrics::GLOBAL.packet_dropped(DropReason::RuleDrop);
         return;
     }
-    if let Some(fr) = r.field_rules_for(pkt.state, pkt.id as u32) {
+    if let Some(fr) = r.field_rules_for(pkt.state, pkt.id) {
         if let Err(e) = rules::validate_fields(fr, &pkt.payload) {
             crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x}: invalid fields: {e:?}", r.name, pkt.id);
             metrics::GLOBAL.packet_dropped(DropReason::FieldInvalid);
@@ -151,7 +195,7 @@ async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
                 break;
             }
             let flow = s.flows.get(i).copied().flatten();
-            if p.on_packet(flow, 0, pkt.id as u32, 0, data) {
+            if p.on_packet(flow, 0, pkt.id, 0, data) {
                 crate::log_warn!("plugin '{}' dropped datagram id=0x{:x} len={}", p.name(), pkt.id, data.len());
                 metrics::GLOBAL.packet_dropped(DropReason::PluginDrop);
                 drop = true;
