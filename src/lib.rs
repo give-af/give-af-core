@@ -11,6 +11,7 @@ pub mod pqc;
 pub mod proxy;
 pub mod quake3;
 pub mod raknet;
+pub mod reassemble;
 pub mod remote;
 pub mod rules;
 pub mod source;
