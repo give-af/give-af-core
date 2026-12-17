@@ -1,4 +1,5 @@
 use crate::minecraft::{read_varint, VarIntError};
+use crate::factorio;
 use crate::stardew;
 use crate::terraria;
 
@@ -7,6 +8,7 @@ pub enum Codec {
     Minecraft,
     Terraria,
     Stardew,
+    Factorio,
 }
 
 pub fn codec_for_protocol(protocol: &str) -> Option<Codec> {
@@ -14,6 +16,7 @@ pub fn codec_for_protocol(protocol: &str) -> Option<Codec> {
         "minecraft" => Some(Codec::Minecraft),
         "terraria" => Some(Codec::Terraria),
         "stardew" => Some(Codec::Stardew),
+        "factorio" => Some(Codec::Factorio),
         _ => None,
     }
 }
@@ -101,6 +104,19 @@ impl Parser {
                     pid,
                     avail[..total].to_vec(),
                     avail[4..total].to_vec(),
+                )
+            }
+            Codec::Factorio => {
+                let (pid, total) = match factorio::read_frame_header(avail, max_frame) {
+                    Ok(Some(x)) => x,
+                    Ok(None) => return Ok(None),
+                    Err(factorio::FrameError::EmptyFrame) => return Err(ParseError::EmptyFrame),
+                    Err(factorio::FrameError::FrameTooLarge) => return Err(ParseError::FrameTooLarge),
+                };
+                (
+                    pid,
+                    avail[..total].to_vec(),
+                    avail[5..total].to_vec(),
                 )
             }
             Codec::Stardew => {
@@ -217,6 +233,26 @@ mod stardew_tests {
         p.feed(&d[5..]).unwrap();
         let f = p.next_frame(1024).unwrap().unwrap();
         assert_eq!(f.packet_id, 8);
+        assert_eq!(f.payload, vec![0xAA, 0xBB]);
+        assert_eq!(f.raw, d);
+    }
+}
+
+#[cfg(test)]
+mod factorio_tests {
+    use super::*;
+
+    #[test]
+    fn factorio_frames() {
+        let mut p = Parser::new(64, Codec::Factorio);
+        let mut d = (3u32).to_le_bytes().to_vec(); // len = id(1) + payload(2)
+        d.push(0x0B); // chat
+        d.extend_from_slice(&[0xAA, 0xBB]);
+        p.feed(&d[..5]).unwrap();
+        assert!(p.next_frame(1024).unwrap().is_none());
+        p.feed(&d[5..]).unwrap();
+        let f = p.next_frame(1024).unwrap().unwrap();
+        assert_eq!(f.packet_id, 0x0B);
         assert_eq!(f.payload, vec![0xAA, 0xBB]);
         assert_eq!(f.raw, d);
     }

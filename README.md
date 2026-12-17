@@ -25,7 +25,7 @@ game client ──► give-af (inspect + enforce) ──► game server
 |---|---|---|
 | TCP proxy | `src/proxy.rs` | accept/forward, per-connection state, rate limiting |
 | UDP proxy | `src/udp_proxy.rs` | per-client sessions, datagram validation + forwarding |
-| Protocol dissectors | `src/dissector.rs`, `src/minecraft.rs`, `src/terraria.rs`, `src/stardew.rs`, `src/source.rs`, `src/quake3.rs` | Minecraft: streaming VarInt framing (TCP); Terraria: u16-LE length + id framing (TCP); Stardew Valley: u32-LE length + id framing (TCP); Source/GoldSrc: UDP datagram header + split reassembly; Quake III: UDP OOB/game datagrams |
+| Protocol dissectors | `src/dissector.rs`, `src/minecraft.rs`, `src/terraria.rs`, `src/stardew.rs`, `src/factorio.rs`, `src/source.rs`, `src/quake3.rs` | Minecraft: streaming VarInt framing (TCP); Terraria: u16-LE length + id framing (TCP); Stardew Valley: u32-LE length + id framing (TCP); Factorio: u32-LE length + u8 id (TCP); Source/GoldSrc: UDP datagram header + split reassembly; Quake III: UDP OOB/game datagrams |
 | Rule engine | `src/rules.rs` | Human-readable JSON rulesets, compiled/loaded at startup: size limits, packet-ID allowlists, rate limits |
 | Plugin host | `src/plugin.rs`, `include/gaf_plugin.h` | Optional native rules (stable C ABI) for complex stateful matching |
 | Config | `src/config.rs` | JSON runtime config |
