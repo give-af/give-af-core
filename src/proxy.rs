@@ -76,6 +76,9 @@ pub async fn run(cfg: &Config, rules: Arc<Vec<Rules>>, plugins: Arc<Vec<Plugin>>
         "listening on {listen_addr}, forwarding to {upstream_addr} (protocol={}, transport=tcp, mode={})",
         cfg.protocol, cfg.mode
     );
+    if codec_for_protocol(&cfg.protocol).is_none() {
+        crate::log_warn!("protocol '{}' has no TCP codec — using generic raw relay (rate limit only)", cfg.protocol);
+    }
     loop {
         let (client, _peer) = listener.accept().await.map_err(|e| e.to_string())?;
         let ctx = Arc::new(ConnCtx::new(rules.clone(), plugins.clone(), now_secs()));
@@ -147,7 +150,31 @@ async fn pump(
         return;
     }
     let r = &ctx.rules[0];
-    let codec = codec_for_protocol(&r.protocol).unwrap_or(Codec::Minecraft);
+    let Some(codec) = codec_for_protocol(&r.protocol) else {
+        // Generic fallback for protocols without a TCP codec: forward raw
+        // chunks, applying only the rate limit and per-chunk size cap.
+        loop {
+            let n = match from.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            if !ctx.rate_limit_tick(now_secs(), r.rate_limit_packets_per_sec) {
+                crate::log_warn!("rate limit exceeded ({} pkt/s), closing connection", r.rate_limit_packets_per_sec);
+                metrics::GLOBAL.packet_dropped(DropReason::RateLimit);
+                return;
+            }
+            if n as u32 > r.max_frame_bytes {
+                crate::log_warn!("chunk of {n} bytes exceeds max_frame_bytes, closing connection");
+                metrics::GLOBAL.packet_dropped(DropReason::RuleDrop);
+                return;
+            }
+            if to.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+            metrics::GLOBAL.packet_passed(n as u64);
+        }
+        return;
+    };
     let mut parser = Parser::new(r.max_frame_bytes as usize + 8, codec);
     loop {
         let n = match from.read(&mut buf).await {
