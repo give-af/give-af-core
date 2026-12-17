@@ -839,6 +839,73 @@ async fn raknet_udp_split_reassembly() {
 }
 
 #[tokio::test]
+async fn generic_tcp_fallback_for_udp_protocol() {
+    // protocol "raknet" has no TCP codec -> generic raw relay must forward bytes
+    // verbatim (no Minecraft framing applied)
+    let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let _ = up_port;
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = received.clone();
+        tokio::spawn(async move {
+            let listener = TcpListener::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            loop {
+                let (mut s, _) = match listener.accept().await { Ok(x) => x, Err(_) => break };
+                let got2 = got.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 16384];
+                    loop {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => got2.lock().unwrap().extend_from_slice(&buf[..n]),
+                        }
+                    }
+                });
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "raknet-tcp",
+        "protocol": "raknet",
+        "max_frame_bytes": 4096,
+        "states": [{"name":"play","max_bytes":4096}]
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "raknet".into(),
+        transport: "tcp".into(),
+        mode: "server".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let mut stream = None;
+    for _ in 0..200 {
+        match TcpStream::connect(format!("127.0.0.1:{listen_port}")).await {
+            Ok(s) => { stream = Some(s); break; }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    }
+    let mut stream = stream.unwrap();
+    // bytes that would be invalid Minecraft framing must pass through untouched
+    let payload = [0xFFu8, 0xFF, 0xFF, 0x7F, 1, 2, 3, 4];
+    stream.write_all(&payload).await.unwrap();
+    let mut got = Vec::new();
+    for _ in 0..200 {
+        got = received.lock().unwrap().clone();
+        if got.len() >= payload.len() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(got, payload, "generic relay must forward raw bytes verbatim");
+}
+
+#[tokio::test]
 async fn ue4_udp_header() {
     let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
     let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
