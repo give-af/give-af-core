@@ -6,3 +6,4 @@ zig-out/
 *.dylib
 *.dll
 zig-out/bin/give-af
+/target

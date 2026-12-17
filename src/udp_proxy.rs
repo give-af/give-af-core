@@ -1,0 +1,269 @@
+use crate::config::Config;
+use crate::metrics::{self, DropReason};
+use crate::netutil::{self, Family};
+use crate::plugin::{FlowPtr, Plugin};
+use crate::rules::{self, Rules, Verdict};
+use crate::source::{self, DatagramKind, Reassembler, SINGLE_HEADER};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::net::UdpSocket;
+
+const MAX_DATAGRAM: usize = 65536;
+const MAX_SESSIONS: usize = 1024;
+const MAX_PLUGIN_FLOWS: usize = 16;
+
+struct Session {
+    client: SocketAddr,
+    upstream: Arc<UdpSocket>,
+    generation: u64,
+    last_seen: i64,
+    pkt_count: u32,
+    window_start: i64,
+    flows: Vec<Option<FlowPtr>>,
+    reassembler: Reassembler,
+}
+
+struct UdpCtx {
+    rules: Arc<Vec<Rules>>,
+    plugins: Arc<Vec<Plugin>>,
+    listen_sock: Arc<UdpSocket>,
+    upstream_addr: SocketAddr,
+    sessions: Mutex<HashMap<SocketAddr, usize>>,
+    session_list: Mutex<Vec<Session>>,
+    next_generation: AtomicU64,
+    server_mode: bool,
+}
+
+pub async fn run(cfg: &Config, rules: Arc<Vec<Rules>>, plugins: Arc<Vec<Plugin>>, family: Family) -> Result<(), String> {
+    let listen_addr = netutil::parse_addr_checked(&cfg.listen, family)?;
+    let upstream_addr = netutil::parse_addr_checked(&cfg.upstream, family)?;
+    let listen_sock = UdpSocket::bind(listen_addr).await.map_err(|e| format!("bind {listen_addr}: {e}"))?;
+    let server_mode = cfg.mode == "server";
+    crate::log_info!("udp listening on {listen_addr}, forwarding to {upstream_addr} (protocol={}, mode={})", cfg.protocol, cfg.mode);
+
+    let ctx = Arc::new(UdpCtx {
+        rules,
+        plugins,
+        listen_sock: Arc::new(listen_sock),
+        upstream_addr,
+        sessions: Mutex::new(HashMap::new()),
+        session_list: Mutex::new(Vec::new()),
+        next_generation: AtomicU64::new(0),
+        server_mode,
+    });
+
+    let mut buf = vec![0u8; MAX_DATAGRAM];
+    loop {
+        let (n, from) = match ctx.listen_sock.recv_from(&mut buf).await {
+            Ok(x) => x,
+            Err(_) => continue,
+        };
+        let data = buf[..n].to_vec();
+        let ctx2 = ctx.clone();
+        tokio::spawn(async move {
+            handle_datagram(&ctx2, from, &data).await;
+        });
+    }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
+    let r = &ctx.rules[0];
+    let now = now_secs();
+
+    let pkt = match source::parse_datagram_header(data) {
+        DatagramKind::Single(p) => p,
+        DatagramKind::Invalid => {
+            crate::log_warn!("dropping malformed datagram from {from}");
+            metrics::GLOBAL.packet_dropped(DropReason::MalformedDatagram);
+            return;
+        }
+        DatagramKind::Split(h) => {
+            let idx = find_or_create_session(ctx, from, now).await;
+            let body = {
+                let mut list = ctx.session_list.lock().unwrap();
+                let s = &mut list[idx];
+                match s.reassembler.add(h, now) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        crate::log_warn!("dropping split datagram from {from}: {e:?}");
+                        metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
+                        return;
+                    }
+                }
+            };
+            let body = match body {
+                Some(b) => b,
+                None => return, // fragment stored, nothing to forward yet
+            };
+            // defensive: reassembled size is capped at ruleset load time, but
+            // never trust it blindly
+            if body.len() + 4 > MAX_DATAGRAM {
+                metrics::GLOBAL.packet_dropped(DropReason::SplitInvalid);
+                return;
+            }
+            let mut single = Vec::with_capacity(4 + body.len());
+            single.extend_from_slice(&SINGLE_HEADER.to_le_bytes());
+            single.extend_from_slice(&body);
+            match source::parse_datagram_header(&single) {
+                DatagramKind::Single(p) => p,
+                _ => return,
+            }
+        }
+    };
+
+    if r.verdict(pkt.state, pkt.id as u32, data.len() as u32) == Verdict::Drop {
+        crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x} len={} state={}", r.name, pkt.id, data.len(), pkt.state);
+        metrics::GLOBAL.packet_dropped(DropReason::RuleDrop);
+        return;
+    }
+    if let Some(fr) = r.field_rules_for(pkt.state, pkt.id as u32) {
+        if let Err(e) = rules::validate_fields(fr, &pkt.payload) {
+            crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x}: invalid fields: {e:?}", r.name, pkt.id);
+            metrics::GLOBAL.packet_dropped(DropReason::FieldInvalid);
+            return;
+        }
+    }
+
+    let idx = find_or_create_session(ctx, from, now).await;
+    let (upstream_sock, drop_pkt) = {
+        let mut list = ctx.session_list.lock().unwrap();
+        let s = &mut list[idx];
+        if now != s.window_start {
+            s.window_start = now;
+            s.pkt_count = 0;
+        }
+        s.pkt_count += 1;
+        if s.pkt_count > r.rate_limit_packets_per_sec {
+            crate::log_warn!("rate limit exceeded ({} pkt/s) from {from}, dropping", r.rate_limit_packets_per_sec);
+            metrics::GLOBAL.packet_dropped(DropReason::RateLimit);
+            return;
+        }
+        s.last_seen = now;
+        let mut drop = false;
+        for (i, p) in ctx.plugins.iter().enumerate() {
+            if i >= MAX_PLUGIN_FLOWS {
+                break;
+            }
+            let flow = s.flows.get(i).copied().flatten();
+            if p.on_packet(flow, 0, pkt.id as u32, 0, data) {
+                crate::log_warn!("plugin '{}' dropped datagram id=0x{:x} len={}", p.name(), pkt.id, data.len());
+                metrics::GLOBAL.packet_dropped(DropReason::PluginDrop);
+                drop = true;
+                break;
+            }
+        }
+        (s.upstream.clone(), drop)
+    };
+    if drop_pkt {
+        return;
+    }
+    if let Err(e) = upstream_sock.send_to(data, ctx.upstream_addr).await {
+        crate::log_warn!("upstream send failed: {e}");
+    } else {
+        metrics::GLOBAL.packet_passed(data.len() as u64);
+    }
+}
+
+async fn find_or_create_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> usize {
+    {
+        let map = ctx.sessions.lock().unwrap();
+        if let Some(&idx) = map.get(&from) {
+            return idx;
+        }
+    }
+    {
+        let mut map = ctx.sessions.lock().unwrap();
+        let mut list = ctx.session_list.lock().unwrap();
+        if let Some(&idx) = map.get(&from) {
+            return idx;
+        }
+        if list.len() >= MAX_SESSIONS {
+            // evict oldest; its response pump stops via the generation check
+            let oldest = list.iter().enumerate().min_by_key(|(_, s)| s.last_seen).map(|(i, _)| i).unwrap();
+            let old = list.remove(oldest);
+            map.remove(&old.client);
+            metrics::GLOBAL.sessions_active.fetch_sub(1, Ordering::SeqCst);
+            for v in map.values_mut() {
+                if *v > oldest {
+                    *v -= 1;
+                }
+            }
+        }
+    }
+    insert_session(ctx, from, now).await
+}
+
+async fn insert_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> usize {
+    let gen = ctx.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let upstream = Arc::new(
+        UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await.expect("bind udp upstream"),
+    );
+    let mut flows = Vec::with_capacity(ctx.plugins.len().min(MAX_PLUGIN_FLOWS));
+    for p in ctx.plugins.iter().take(MAX_PLUGIN_FLOWS) {
+        flows.push(p.flow_open());
+    }
+    let r = &ctx.rules[0];
+    let mut map = ctx.sessions.lock().unwrap();
+    let mut list = ctx.session_list.lock().unwrap();
+    let idx = list.len();
+    list.push(Session {
+        client: from,
+        upstream: upstream.clone(),
+        generation: gen,
+        last_seen: now,
+        pkt_count: 0,
+        window_start: now,
+        flows,
+        reassembler: Reassembler::new(r.max_split_fragments, r.max_reassembled_bytes as usize),
+    });
+    map.insert(from, idx);
+    metrics::GLOBAL.sessions_active.fetch_add(1, Ordering::SeqCst);
+
+    // response pump: forward upstream replies back to the client; stops when
+    // the session slot is evicted/reused (generation mismatch)
+    let ctx2 = ctx.clone();
+    let listen = ctx.listen_sock.clone();
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        loop {
+            {
+                let list = ctx2.session_list.lock().unwrap();
+                match list.get(idx) {
+                    Some(s) if s.generation == gen => {}
+                    _ => break, // slot evicted or reused
+                }
+            }
+            let n = match upstream.recv_from(&mut buf).await {
+                Ok((n, _src)) => n,
+                Err(_) => break,
+            };
+            let client = {
+                let list = ctx2.session_list.lock().unwrap();
+                match list.get(idx) {
+                    Some(s) if s.generation == gen => s.client,
+                    _ => break,
+                }
+            };
+            if !ctx2.server_mode {
+                // client mode: validate server->client datagrams too
+                match source::parse_datagram(&buf[..n]) {
+                    Ok(p) => {
+                        let r = &ctx2.rules[0];
+                        if r.verdict(p.state, p.id as u32, n as u32) == Verdict::Drop {
+                            continue;
+                        }
+                    }
+                    Err(_) => continue,
+                }
+            }
+            let _ = listen.send_to(&buf[..n], client).await;
+        }
+    });
+    idx
+}
