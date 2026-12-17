@@ -373,3 +373,68 @@ async fn quake3_udp_proxy() {
     let got = received.lock().unwrap().clone();
     assert_eq!(&got[..good_len], &good[..]);
 }
+
+#[tokio::test]
+async fn goldsrc_udp_proxy() {
+    // GoldSrc speaks the Source wire format; its OOB query set is T/I/E.
+    let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = received.clone();
+        tokio::spawn(async move {
+            let sock = UdpSocket::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            let mut buf = [0u8; 8192];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, _)) => got.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "goldsrc",
+        "protocol": "goldsrc",
+        "max_frame_bytes": 1400,
+        "states": [
+            {"name":"query","max_bytes":1400,"allowed_ids":[84,73,69]},
+            {"name":"play","max_bytes":1400}
+        ]
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "goldsrc".into(),
+        transport: "udp".into(),
+        mode: "server".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = udp_proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let listen_addr: SocketAddr = format!("127.0.0.1:{listen_port}").parse().unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // A2S_PLAYER ('I' = 0x49) is GoldSrc-specific and allowed here
+    let mut good = source::SINGLE_HEADER.to_le_bytes().to_vec();
+    good.push(0x49);
+    good.extend_from_slice(b"\\0");
+    let good_len = good.len();
+    let mut got_len = 0;
+    for _ in 0..200 {
+        sock.send_to(&good, listen_addr).await.unwrap();
+        for _ in 0..100 {
+            got_len = received.lock().unwrap().len();
+            if got_len >= good_len { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if got_len >= good_len { break; }
+    }
+    assert!(got_len >= good_len, "upstream never received A2S_PLAYER");
+    let got = received.lock().unwrap().clone();
+    assert_eq!(&got[..good_len], &good[..]);
+}
