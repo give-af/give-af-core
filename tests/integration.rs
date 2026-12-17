@@ -438,3 +438,90 @@ async fn goldsrc_udp_proxy() {
     let got = received.lock().unwrap().clone();
     assert_eq!(&got[..good_len], &good[..]);
 }
+
+#[tokio::test]
+async fn stardew_tcp_proxy() {
+    let up_port = free_port().await;
+    let listen_port = free_port().await;
+    let upstream_received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = upstream_received.clone();
+        tokio::spawn(async move {
+            let listener = TcpListener::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            loop {
+                let (mut s, _) = match listener.accept().await { Ok(x) => x, Err(_) => break };
+                let got2 = got.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 16384];
+                    loop {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => got2.lock().unwrap().extend_from_slice(&buf[..n]),
+                        }
+                    }
+                });
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "stardew",
+        "protocol": "stardew",
+        "max_frame_bytes": 8192,
+        "states": [{"name":"play","max_bytes":8192}]
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "stardew".into(),
+        transport: "tcp".into(),
+        mode: "client".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let mut stream = None;
+    for _ in 0..200 {
+        match TcpStream::connect(format!("127.0.0.1:{listen_port}")).await {
+            Ok(s) => { stream = Some(s); break; }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    }
+    let mut stream = stream.unwrap();
+
+    fn sframe(id: u32, payload: &[u8]) -> Vec<u8> {
+        let mut d = ((payload.len() + 4) as u32).to_le_bytes().to_vec();
+        d.extend_from_slice(&id.to_le_bytes());
+        d.extend_from_slice(payload);
+        d
+    }
+    let mut good = sframe(8, b"hello farm"); // chat
+    good.extend_from_slice(&sframe(13, &[])); // heartbeat
+    stream.write_all(&good).await.unwrap();
+
+    let expected = good.len();
+    for _ in 0..500 {
+        if upstream_received.lock().unwrap().len() >= expected { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let got = upstream_received.lock().unwrap().clone();
+    assert_eq!(&got[..expected], &good[..]);
+
+    // oversized packet -> connection closed
+    let mut stream2 = None;
+    for _ in 0..200 {
+        match TcpStream::connect(format!("127.0.0.1:{listen_port}")).await {
+            Ok(s) => { stream2 = Some(s); break; }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    }
+    let mut stream2 = stream2.unwrap();
+    let big = sframe(8, &vec![0u8; 9000]);
+    stream2.write_all(&big).await.unwrap();
+    let mut b = [0u8; 16];
+    let n = stream2.read(&mut b).await.unwrap();
+    assert_eq!(n, 0, "expected EOF after oversized packet");
+}

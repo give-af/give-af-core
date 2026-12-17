@@ -11,5 +11,6 @@ pub mod quake3;
 pub mod remote;
 pub mod rules;
 pub mod source;
+pub mod stardew;
 pub mod terraria;
 pub mod udp_proxy;
