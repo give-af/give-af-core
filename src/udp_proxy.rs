@@ -91,7 +91,7 @@ async fn parse_by_protocol(
     now: i64,
 ) -> Result<ParsedPkt, ()> {
     match proto {
-        "source" => parse_source(ctx, from, data, now).await,
+        "source" | "goldsrc" => parse_source(ctx, from, data, now).await,
         "quake3" => match quake3::parse_datagram(data) {
             Ok(p) => {
                 let (state, id, payload) = quake3::rules_view(&p);
