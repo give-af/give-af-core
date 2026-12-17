@@ -4,15 +4,27 @@ use std::path::{Path, PathBuf};
 pub const MANIFEST_NAME: &str = "MANIFEST";
 pub const SIG_NAME: &str = "MANIFEST.sig";
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+const MAX_BUNDLE_DEPTH: usize = 16;
+
+/// Collects regular files under `dir`, relative to `root`. Never follows
+/// symlinks (entry.file_type does not traverse them) and rejects them, so a
+/// malicious bundle cannot cause unbounded recursion or point outside the
+/// bundle.
+fn collect_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if depth > MAX_BUNDLE_DEPTH {
+        return Err("bundle nesting too deep".to_string());
+    }
     let rd = std::fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
     for entry in rd {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
-        if meta.is_dir() {
-            collect_files(root, &path, out)?;
-        } else if meta.is_file() {
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if ft.is_symlink() {
+            return Err(format!("symlink in bundle: {}", path.display()));
+        }
+        if ft.is_dir() {
+            collect_files(root, &path, depth + 1, out)?;
+        } else if ft.is_file() {
             let rel = path.strip_prefix(root).map_err(|_| "strip_prefix")? .to_path_buf();
             out.push(rel);
         }
@@ -24,7 +36,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
 /// (excluding the manifest and its signature), sorted by path.
 pub fn build_manifest(dir: &Path) -> Result<String, String> {
     let mut files = Vec::new();
-    collect_files(dir, dir, &mut files)?;
+    collect_files(dir, dir, 0, &mut files)?;
     files.sort();
     let mut out = String::new();
     for rel in files {
@@ -76,7 +88,7 @@ pub fn verify_bundle(dir: &Path, pubkey_hex: &str) -> Result<(), String> {
     }
 
     let mut actual = Vec::new();
-    collect_files(dir, dir, &mut actual)?;
+    collect_files(dir, dir, 0, &mut actual)?;
     for rel in actual {
         let name = rel.to_string_lossy();
         if name.ends_with(MANIFEST_NAME) || name.ends_with(SIG_NAME) {
@@ -188,6 +200,18 @@ mod tests {
         std::fs::write(dir.join(MANIFEST_NAME), &evil).unwrap();
         std::fs::write(dir.join(SIG_NAME), &sig).unwrap();
         assert!(verify_bundle(&dir, &pqc::public_key_hex(&kp)).unwrap_err().contains("escapes bundle"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_in_bundle_rejected() {
+        let dir = tmpdir("symlink");
+        std::fs::write(dir.join("rules.json"), "original\n").unwrap();
+        std::os::unix::fs::symlink("..", dir.join("loop")).unwrap();
+        let kp = pqc::generate_keypair();
+        sign_bundle(&dir, &kp).unwrap_err(); // signing must also refuse symlinks
+        assert!(verify_bundle(&dir, &pqc::public_key_hex(&kp)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

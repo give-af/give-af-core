@@ -152,6 +152,9 @@ async fn run(config_path: &Path) -> Result<(), String> {
     let family = netutil::parse_family(&cfg.family)?;
     if let Some(maddr) = &cfg.metrics_addr {
         let addr = netutil::parse_addr_checked(maddr, family)?;
+        if !addr.ip().is_loopback() {
+            log::warn(format_args!("metrics endpoint on non-loopback {addr} is unauthenticated — metrics are readable by anyone who can reach it"));
+        }
         tokio::spawn(async move {
             let _ = metrics_start(addr).await;
         });
