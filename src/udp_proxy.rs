@@ -7,6 +7,7 @@ use crate::quake3;
 use crate::raknet;
 use crate::reassemble::{Reassembler, SplitFrag};
 use crate::source::{self, DatagramKind, SINGLE_HEADER};
+use crate::ue4;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -99,6 +100,19 @@ async fn parse_by_protocol(
         // Frostbite in-game UDP: undocumented + encrypted handshake, so no
         // header parsing — rules enforce size/rate caps only.
         "frostbite" => Ok(vec![ParsedPkt { state: "play", id: 0, payload: data.to_vec() }]),
+        // UE4/UE5: bit-packed game packets, bunches may be encrypted/compressed
+        // by PacketHandler components — classify handshake bit, enforce caps only.
+        "ue4" | "ue5" => match ue4::parse_datagram(data) {
+            Ok(p) => {
+                let (state, id) = ue4::rules_view(&p);
+                Ok(vec![ParsedPkt { state, id, payload: data.to_vec() }])
+            }
+            Err(_) => {
+                crate::log_warn!("dropping malformed datagram from {from}");
+                metrics::GLOBAL.packet_dropped(DropReason::MalformedDatagram);
+                Err(())
+            }
+        },
         "raknet" => match raknet::parse_datagram(data) {
             Ok(p @ (raknet::RakPacket::Offline { .. } | raknet::RakPacket::Game { .. })) => {
                 let (state, id) = raknet::rules_view(&p);

@@ -17,4 +17,5 @@ pub mod rules;
 pub mod source;
 pub mod stardew;
 pub mod terraria;
+pub mod ue4;
 pub mod udp_proxy;

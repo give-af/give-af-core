@@ -839,6 +839,75 @@ async fn raknet_udp_split_reassembly() {
 }
 
 #[tokio::test]
+async fn ue4_udp_header() {
+    let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = received.clone();
+        tokio::spawn(async move {
+            let sock = UdpSocket::bind(format!("127.0.0.1:{up_port}")).await.unwrap();
+            let mut buf = [0u8; 8192];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, _)) => got.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let rules: Vec<Rules> = vec![serde_json::from_str(r#"{
+        "name": "ue4",
+        "protocol": "ue4",
+        "max_frame_bytes": 1024,
+        "states": [
+            {"name":"query","max_bytes":1024},
+            {"name":"play","max_bytes":1024}
+        ]
+    }"#).unwrap()];
+    let cfg = Config {
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{up_port}"),
+        protocol: "ue4".into(),
+        transport: "udp".into(),
+        mode: "server".into(),
+        ..Default::default()
+    };
+    let rules = Arc::new(rules);
+    let plugins = Arc::new(Vec::new());
+    tokio::spawn(async move {
+        let _ = udp_proxy::run(&cfg, rules, plugins, give_af::netutil::Family::Any).await;
+    });
+
+    let listen_addr: SocketAddr = format!("127.0.0.1:{listen_port}").parse().unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // handshake packet (0x80 bit) and game packet (0x00) -> forwarded
+    let hs = [0x80u8, 1, 2, 3, 4];
+    let game = [0x00u8, 9, 9, 9];
+    // oversized game packet (max_bytes 1024) -> dropped
+    let big = vec![0x00u8; 2000];
+
+    let want = hs.len() + game.len();
+    let mut got_len = 0;
+    for _ in 0..200 {
+        sock.send_to(&hs, listen_addr).await.unwrap();
+        sock.send_to(&game, listen_addr).await.unwrap();
+        sock.send_to(&big, listen_addr).await.unwrap();
+        for _ in 0..100 {
+            got_len = received.lock().unwrap().len();
+            if got_len >= want { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        if got_len >= want { break; }
+    }
+    let got = received.lock().unwrap().clone();
+    assert_eq!(got.len(), want, "expected handshake + game forwarded, oversized dropped");
+    assert!(got.windows(hs.len()).any(|w| w == hs));
+    assert!(got.windows(game.len()).any(|w| w == game));
+}
+
+#[tokio::test]
 async fn frostbite_udp_caps_only() {
     let up_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
     let listen_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
