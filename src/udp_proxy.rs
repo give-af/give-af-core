@@ -17,6 +17,8 @@ use tokio::net::UdpSocket;
 const MAX_DATAGRAM: usize = 65536;
 const MAX_SESSIONS: usize = 1024;
 const MAX_PLUGIN_FLOWS: usize = 16;
+/// Cap on concurrently handled datagrams; excess is dropped (backpressure).
+const MAX_IN_FLIGHT: u64 = 1024;
 
 struct Session {
     client: SocketAddr,
@@ -38,7 +40,13 @@ struct UdpCtx {
     sessions: Mutex<HashMap<SocketAddr, usize>>,
     session_list: Mutex<Vec<Session>>,
     next_generation: AtomicU64,
+    in_flight: AtomicU64,
     server_mode: bool,
+}
+
+/// Lock a mutex, recovering the guard if a previous holder panicked.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub async fn run(cfg: &Config, rules: Arc<Vec<Rules>>, plugins: Arc<Vec<Plugin>>, family: Family) -> Result<(), String> {
@@ -56,6 +64,7 @@ pub async fn run(cfg: &Config, rules: Arc<Vec<Rules>>, plugins: Arc<Vec<Plugin>>
         sessions: Mutex::new(HashMap::new()),
         session_list: Mutex::new(Vec::new()),
         next_generation: AtomicU64::new(0),
+        in_flight: AtomicU64::new(0),
         server_mode,
     });
 
@@ -65,10 +74,16 @@ pub async fn run(cfg: &Config, rules: Arc<Vec<Rules>>, plugins: Arc<Vec<Plugin>>
             Ok(x) => x,
             Err(_) => continue,
         };
+        if ctx.in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
+            ctx.in_flight.fetch_sub(1, Ordering::SeqCst);
+            metrics::GLOBAL.packet_dropped(DropReason::Backpressure);
+            continue;
+        }
         let data = buf[..n].to_vec();
         let ctx2 = ctx.clone();
         tokio::spawn(async move {
             handle_datagram(&ctx2, from, &data).await;
+            ctx2.in_flight.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
@@ -124,11 +139,14 @@ async fn parse_by_protocol(
             }
             Ok(raknet::RakPacket::FrameSet { header, frames, .. }) => {
                 let mut out = vec![ParsedPkt { state: "play", id: header as u32, payload: data.to_vec() }];
-                let idx = find_or_create_session(ctx, from, now).await;
+                let idx = match find_or_create_session(ctx, from, now).await {
+                    Ok(i) => i,
+                    Err(()) => return Err(()),
+                };
                 for fr in frames {
                     if let Some(frag) = fr.fragment {
                         let body = {
-                            let mut list = ctx.session_list.lock().unwrap();
+                            let mut list = lock(&ctx.session_list);
                             match add_fragment(&mut list[idx].rak_reassembler, frag, now, from) {
                                 Ok(b) => b,
                                 Err(()) => return Err(()),
@@ -184,9 +202,12 @@ async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64
             // the reassembled body is only a side-channel rule check.
             let (id, state) = (h.id, if h.id == source::A2S_INFO { "query" } else { "play" });
             let mut out = vec![ParsedPkt { state, id: id as u32, payload: data.to_vec() }];
-            let idx = find_or_create_session(ctx, from, now).await;
+            let idx = match find_or_create_session(ctx, from, now).await {
+                Ok(i) => i,
+                Err(()) => return Err(()),
+            };
             let body = {
-                let mut list = ctx.session_list.lock().unwrap();
+                let mut list = lock(&ctx.session_list);
                 match add_fragment(&mut list[idx].source_reassembler, h, now, from) {
                     Ok(b) => b,
                     Err(()) => return Err(()),
@@ -207,6 +228,35 @@ async fn parse_source(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8], now: i64
             Ok(out)
         }
     }
+}
+
+/// Header-level verdict for a server->client datagram in client mode.
+/// Split fragments of replies are passed through (the c2s direction polices
+/// the session); malformed datagrams drop.
+fn reply_verdict(proto: &str, r: &Rules, data: &[u8]) -> Verdict {
+    let (state, id): (&'static str, u32) = match proto {
+        "source" | "goldsrc" => match source::parse_datagram_header(data) {
+            DatagramKind::Single(p) => (p.state, p.id as u32),
+            _ => return Verdict::Pass,
+        },
+        "raknet" => match raknet::parse_datagram(data) {
+            Ok(p) => raknet::rules_view(&p),
+            Err(_) => return Verdict::Drop,
+        },
+        "quake3" => match quake3::parse_datagram(data) {
+            Ok(p) => {
+                let (s, i, _) = quake3::rules_view(&p);
+                (s, i)
+            }
+            Err(_) => return Verdict::Drop,
+        },
+        "ue4" | "ue5" => match ue4::parse_datagram(data) {
+            Ok(p) => ue4::rules_view(&p),
+            Err(_) => return Verdict::Drop,
+        },
+        _ => ("play", 0),
+    };
+    r.verdict(state, id, data.len() as u32)
 }
 
 /// Feeds one split fragment into the session reassembler. Returns the
@@ -234,7 +284,8 @@ async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
     };
 
     for pkt in &pkts {
-        if r.verdict(pkt.state, pkt.id, data.len() as u32) == Verdict::Drop {
+        let len = data.len().max(pkt.payload.len()) as u32;
+        if r.verdict(pkt.state, pkt.id, len) == Verdict::Drop {
             crate::log_warn!("ruleset '{}' dropped datagram id=0x{:x} len={} state={}", r.name, pkt.id, data.len(), pkt.state);
             metrics::GLOBAL.packet_dropped(DropReason::RuleDrop);
             return;
@@ -249,15 +300,18 @@ async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
     }
     let pkt = &pkts[0];
 
-    let idx = find_or_create_session(ctx, from, now).await;
+    let idx = match find_or_create_session(ctx, from, now).await {
+        Ok(i) => i,
+        Err(()) => return,
+    };
     let (upstream_sock, drop_pkt) = {
-        let mut list = ctx.session_list.lock().unwrap();
+        let mut list = lock(&ctx.session_list);
         let s = &mut list[idx];
         if now != s.window_start {
             s.window_start = now;
             s.pkt_count = 0;
         }
-        s.pkt_count += 1;
+        s.pkt_count = s.pkt_count.saturating_add(1);
         if s.pkt_count > r.rate_limit_packets_per_sec {
             crate::log_warn!("rate limit exceeded ({} pkt/s) from {from}, dropping", r.rate_limit_packets_per_sec);
             metrics::GLOBAL.packet_dropped(DropReason::RateLimit);
@@ -289,18 +343,18 @@ async fn handle_datagram(ctx: &Arc<UdpCtx>, from: SocketAddr, data: &[u8]) {
     }
 }
 
-async fn find_or_create_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> usize {
+async fn find_or_create_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> Result<usize, ()> {
     {
-        let map = ctx.sessions.lock().unwrap();
+        let map = lock(&ctx.sessions);
         if let Some(&idx) = map.get(&from) {
-            return idx;
+            return Ok(idx);
         }
     }
     {
-        let mut map = ctx.sessions.lock().unwrap();
-        let mut list = ctx.session_list.lock().unwrap();
+        let mut map = lock(&ctx.sessions);
+        let mut list = lock(&ctx.session_list);
         if let Some(&idx) = map.get(&from) {
-            return idx;
+            return Ok(idx);
         }
         if list.len() >= MAX_SESSIONS {
             // evict oldest; its response pump stops via the generation check
@@ -318,18 +372,23 @@ async fn find_or_create_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -
     insert_session(ctx, from, now).await
 }
 
-async fn insert_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> usize {
+async fn insert_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> Result<usize, ()> {
     let gen = ctx.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let upstream = Arc::new(
-        UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await.expect("bind udp upstream"),
-    );
+    let upstream = match UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            crate::log_warn!("udp upstream bind failed for {from}: {e}");
+            metrics::GLOBAL.packet_dropped(DropReason::Backpressure);
+            return Err(());
+        }
+    };
     let mut flows = Vec::with_capacity(ctx.plugins.len().min(MAX_PLUGIN_FLOWS));
     for p in ctx.plugins.iter().take(MAX_PLUGIN_FLOWS) {
         flows.push(p.flow_open());
     }
     let r = &ctx.rules[0];
-    let mut map = ctx.sessions.lock().unwrap();
-    let mut list = ctx.session_list.lock().unwrap();
+    let mut map = lock(&ctx.sessions);
+    let mut list = lock(&ctx.session_list);
     let idx = list.len();
     list.push(Session {
         client: from,
@@ -353,7 +412,7 @@ async fn insert_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> usize 
         let mut buf = vec![0u8; MAX_DATAGRAM];
         loop {
             {
-                let list = ctx2.session_list.lock().unwrap();
+                let list = lock(&ctx2.session_list);
                 match list.get(idx) {
                     Some(s) if s.generation == gen => {}
                     _ => break, // slot evicted or reused
@@ -364,26 +423,23 @@ async fn insert_session(ctx: &Arc<UdpCtx>, from: SocketAddr, now: i64) -> usize 
                 Err(_) => break,
             };
             let client = {
-                let list = ctx2.session_list.lock().unwrap();
+                let list = lock(&ctx2.session_list);
                 match list.get(idx) {
                     Some(s) if s.generation == gen => s.client,
                     _ => break,
                 }
             };
             if !ctx2.server_mode {
-                // client mode: validate server->client datagrams too
-                match source::parse_datagram(&buf[..n]) {
-                    Ok(p) => {
-                        let r = &ctx2.rules[0];
-                        if r.verdict(p.state, p.id as u32, n as u32) == Verdict::Drop {
-                            continue;
-                        }
-                    }
-                    Err(_) => continue,
+                // client mode: validate server->client datagrams with the
+                // configured protocol's dissector too (header-level only;
+                // reply fragments are not reassembled here)
+                let proto = ctx2.rules[0].protocol.clone();
+                if reply_verdict(&proto, &ctx2.rules[0], &buf[..n]) == Verdict::Drop {
+                    continue;
                 }
             }
             let _ = listen.send_to(&buf[..n], client).await;
         }
     });
-    idx
+    Ok(idx)
 }

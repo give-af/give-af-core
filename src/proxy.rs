@@ -47,12 +47,12 @@ impl ConnCtx {
     }
 
     fn rate_limit_tick(&self, now: i64, limit: u32) -> bool {
-        let mut r = self.rate.lock().unwrap();
+        let mut r = self.rate.lock().unwrap_or_else(|e| e.into_inner());
         if now != r.window_start {
             r.window_start = now;
             r.pkt_count = 0;
         }
-        r.pkt_count += 1;
+        r.pkt_count = r.pkt_count.saturating_add(1);
         r.pkt_count <= limit
     }
 }

@@ -10,9 +10,10 @@ pub enum DropReason {
     ParseError = 4,
     MalformedDatagram = 5,
     SplitInvalid = 6,
+    Backpressure = 7,
 }
 
-pub const DROP_REASON_COUNT: usize = 7;
+pub const DROP_REASON_COUNT: usize = 8;
 
 impl DropReason {
     pub fn name(self) -> &'static str {
@@ -24,6 +25,7 @@ impl DropReason {
             DropReason::ParseError => "parse_error",
             DropReason::MalformedDatagram => "malformed_datagram",
             DropReason::SplitInvalid => "split_invalid",
+            DropReason::Backpressure => "backpressure",
         }
     }
     pub fn all() -> [DropReason; DROP_REASON_COUNT] {
@@ -35,6 +37,7 @@ impl DropReason {
             DropReason::ParseError,
             DropReason::MalformedDatagram,
             DropReason::SplitInvalid,
+            DropReason::Backpressure,
         ]
     }
 }

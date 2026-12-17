@@ -62,8 +62,11 @@ pub fn verify_bundle(dir: &Path, pubkey_hex: &str) -> Result<(), String> {
         }
         let sp = line.find(' ').ok_or("invalid manifest line")?;
         let (hex_hash, rel) = (&line[..sp], line[sp + 1..].trim());
-        if rel.contains("..") {
-            return Err("manifest path contains '..'".to_string());
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute()
+            || rel_path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+        {
+            return Err(format!("manifest path escapes bundle: {rel}"));
         }
         listed.push(rel.to_string());
         let data = std::fs::read(dir.join(rel)).map_err(|e| format!("read {rel}: {e}"))?;
@@ -176,6 +179,19 @@ mod tests {
     }
 
     #[test]
+    fn manifest_absolute_path_rejected() {
+        let dir = tmpdir("abspath");
+        std::fs::write(dir.join("rules.json"), "original\n").unwrap();
+        let kp = pqc::generate_keypair();
+        let evil = format!("{}  /etc/passwd\n", pqc::sha256_hex(b"x"));
+        let sig = pqc::sign(&kp, evil.as_bytes());
+        std::fs::write(dir.join(MANIFEST_NAME), &evil).unwrap();
+        std::fs::write(dir.join(SIG_NAME), &sig).unwrap();
+        assert!(verify_bundle(&dir, &pqc::public_key_hex(&kp)).unwrap_err().contains("escapes bundle"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn manifest_path_traversal_rejected() {
         let dir = tmpdir("traversal");
         std::fs::write(dir.join("rules.json"), "original\n").unwrap();
@@ -186,7 +202,7 @@ mod tests {
         let sig = pqc::sign(&kp, evil_manifest.as_bytes());
         std::fs::write(dir.join(MANIFEST_NAME), &evil_manifest).unwrap();
         std::fs::write(dir.join(SIG_NAME), &sig).unwrap();
-        assert!(verify_bundle(&dir, &pqc::public_key_hex(&kp)).unwrap_err().contains(".."));
+        assert!(verify_bundle(&dir, &pqc::public_key_hex(&kp)).unwrap_err().contains("escapes bundle"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
